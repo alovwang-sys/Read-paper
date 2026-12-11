@@ -11,7 +11,7 @@ import { MarkdownContent } from '../ai/MarkdownContent';
 import { SourceRecommendations } from '../ai/SourceRecommendations';
 import { DrawingQuestionPreview } from './DrawingQuestionPreview';
 import { CarryToConversation, DraftRoute } from './DraftRoute';
-import { ResearchLiteratureResults } from './ResearchLiteratureResults';
+import { ResearchLiteratureGroup } from './ResearchLiteratureResults';
 import { VoiceInput } from '../ai/VoiceInput';
 import { ChatImagePreview } from './ChatImagePreview';
 import { DeleteConversationButton, DeletedConversations, RenameConversationButton } from '../ai/ConversationManagement';
@@ -43,7 +43,7 @@ export function ResearchAgentTurn({ researchId, request, index, busy }: { resear
     <section className="research-agent-assistant-message" aria-label="Agent 的回复">
       <div className="research-agent-message-heading"><span>{connectionLabel(request.connectionId)}</span><small>{statusLabels[request.status]}{request.mode === 'demo' ? ' · 演示' : ''}{request.superseded ? ' · 已有更新版本' : ''}</small></div>
       {!!body.trim() && <MarkdownContent text={body} onCitation={showCitation}/>}
-      {run?.literatureSearches?.map(search => <ResearchLiteratureResults key={search.id} request={request} search={search}/>)}
+      {!!run?.literatureSearches?.length && <ResearchLiteratureGroup request={request} searches={run.literatureSearches}/>}
       {request.status !== 'generating' && <SourceRecommendations request={request}/>}
       {request.status === 'generating' && <p className="research-agent-progress" role="status"><span className="research-agent-pulse"/>{request.events?.at(-1)?.text || '正在连接 Agent…'}</p>}
       {draft && <button className="research-agent-artifact-link" aria-label={`打开成果：${draft.title}`} onClick={() => actions.openResource({ kind: 'draft', id: draft.id }, { scope: { kind: 'research', researchId }, target: 'main' })}><BookOpen size={19}/><span><strong>{draft.title}</strong><small>{run?.suggestion ? '修改建议 · 原稿尚未覆盖' : '独立成果 · 可编辑与核查引用'}</small></span><ArrowUpRight size={16}/></button>}

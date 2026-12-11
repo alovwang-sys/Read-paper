@@ -269,6 +269,13 @@ export function App() {
     setChatFocus(false);
   }, [research?.id]);
 
+  useEffect(() => {
+    if (chatFocus && active.kind === 'sourcePreview') {
+      setChatFocus(false);
+      actions.setPanel('ai', true);
+    }
+  }, [active.kind, active.id, chatFocus]);
+
   function navigate(view: ResearchViewId) {
     setChatFocus(false);
     if (research) actions.openResearchView(research.id, view);
