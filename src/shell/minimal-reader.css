@@ -391,7 +391,8 @@
   background: var(--bg-canvas);
 }
 
-.minimal-reader .workspace-panes.is-single-view .pane-tabs {
+.minimal-reader .workspace-panes.is-single-view .pane-menu-trigger,
+.minimal-reader .workspace-panes.is-single-view .pane-zoom-trigger {
   display: none;
 }
 

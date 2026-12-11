@@ -430,10 +430,6 @@ export function App() {
   const totalOpenTabs = session.layout
     ? paneGroups(session.layout.root).reduce((sum, pane) => sum + pane.tabs.length, 0)
     : 0;
-  const canCloseCurrentView =
-    !chatFocus &&
-    Boolean(focusedPane?.activeTabId) &&
-    ['document', 'card', 'draft', 'board', 'sourcePreview'].includes(active.kind);
 
   useEffect(() => {
     if (!loaded || !research || chatFocus) return;
@@ -442,16 +438,6 @@ export function App() {
       actions.setPanel('ai', false);
     }
   }, [loaded, research?.id, totalOpenTabs, session.panel.open, session.panel.mode, chatFocus]);
-
-  function closeCurrentView() {
-    if (!focusedPane?.activeTabId) return;
-    const willBeEmpty = totalOpenTabs <= 1;
-    actions.closePaneTab(focusedPane.id, focusedPane.activeTabId);
-    if (willBeEmpty && research && session.panel.open && session.panel.mode === 'ai') {
-      setChatFocus(true);
-      actions.setPanel('ai', false);
-    }
-  }
 
   const allRefs: ResourceRef[] = [
     ...Object.keys(data.documents).map((id) => ({ kind: 'document' as const, id })),
@@ -623,17 +609,6 @@ export function App() {
               </button>
             )}
             <strong title={activeTitle}>{activeTitle}</strong>
-            {canCloseCurrentView && (
-              <button
-                type="button"
-                className="icon-button minimal-close-view-btn"
-                aria-label="关闭当前视图"
-                title="关闭当前文献/视图"
-                onClick={closeCurrentView}
-              >
-                <X size={14} />
-              </button>
-            )}
           </div>
 
           <div className="header-actions">
