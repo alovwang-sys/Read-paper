@@ -46,6 +46,17 @@ function throwIfAborted(signal) {
   if (signal?.aborted) throw signal.reason || failure('获取已取消。', 499);
 }
 
+function isFakeIpProxyAddress(address) {
+  if (isIP(address) === 4) {
+    const [a, b] = address.split('.').map(Number);
+    return a === 198 && (b === 18 || b === 19);
+  }
+  if (isIP(address) === 6 && !address.includes('%')) {
+    return /^2001:0*2:/i.test(address);
+  }
+  return false;
+}
+
 async function resolvedAddresses(url, lookup, signal) {
   throwIfAborted(signal);
   const host = hostnameOf(url);
@@ -56,7 +67,8 @@ async function resolvedAddresses(url, lookup, signal) {
       .finally(() => signal?.removeEventListener('abort', abort));
   });
   throwIfAborted(signal);
-  if (!Array.isArray(addresses) || !addresses.length || addresses.some(item => !isPublicAddress(item.address))) {
+  const allowFakeIp = lookup === dnsLookup && !isIP(host);
+  if (!Array.isArray(addresses) || !addresses.length || addresses.some(item => !isPublicAddress(item.address) && !(allowFakeIp && isFakeIpProxyAddress(item.address)))) {
     throw failure('来源地址解析到非公开网络，已停止获取。', 400);
   }
   return addresses;
@@ -177,7 +189,11 @@ export function normalizeSource(value) {
   if (['doi.org', 'dx.doi.org'].includes(url.hostname)) {
     let id;
     try { id = decodeURIComponent(url.pathname.slice(1)); } catch { throw failure('DOI 地址格式不正确。', 400); }
-    if (DOI.test(id)) identifiers.doi = id.toLowerCase();
+    if (DOI.test(id)) {
+      identifiers.doi = id.toLowerCase();
+      const arxivFromDoi = id.match(/^10\.48550\/arxiv\.(.+)$/i)?.[1];
+      if (arxivFromDoi && ARXIV.test(arxivFromDoi)) identifiers.arxiv = arxivFromDoi;
+    }
   }
   if (['arxiv.org', 'www.arxiv.org', 'export.arxiv.org'].includes(url.hostname)) {
     const id = url.pathname.replace(/^\/(?:abs|pdf)\//, '').replace(/\.pdf$/i, '');
