@@ -69,7 +69,7 @@ export function CompanionAIConversation({
   const researchChat =
     !current ||
     (isResearchConversation(data, current) &&
-      ['codex', 'model'].includes(current.connectionId ?? 'model'));
+      ['codex', 'model', 'opencode'].includes(current.connectionId ?? 'model'));
 
   useEffect(() => {
     setPicker(false);

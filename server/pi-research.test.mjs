@@ -282,3 +282,78 @@ test('Pi research capabilities reflect API key configuration and runPiResearch v
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+test('ephemeral research MCP server enforces bearer auth and bridges researchTools for OpenCode', async () => {
+  const { createResearchTools } = await import('./research.mjs');
+  const { startResearchMcpServer } = await import('./research-mcp.mjs');
+  const tools = createResearchTools({
+    requestId: 'req-mcp-1',
+    researchId: 'res-1',
+    connectionId: 'opencode',
+    prompt: '核对论文结论',
+    sources: [sampleSource],
+    history: [],
+  }, {
+    resolveSource: async (id) => ({ title: `Resolved ${id}`, identifiers: { doi: id } }),
+  });
+
+  const mcp = await startResearchMcpServer(tools);
+  try {
+    // Reject missing or wrong token
+    const unauth = await fetch(mcp.url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    });
+    assert.equal(unauth.status, 401);
+
+    const call = async (id, method, params) => {
+      const res = await fetch(mcp.url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${mcp.token}`,
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
+      });
+      assert.equal(res.status, 200);
+      return res.json();
+    };
+
+    const init = await call(1, 'initialize', { protocolVersion: '2025-03-26' });
+    assert.equal(init.result.serverInfo.name, 'papertrail-research');
+
+    const listed = await call(2, 'tools/list');
+    const names = listed.result.tools.map((t) => t.name);
+    assert.ok(names.includes('search_sources'));
+    assert.ok(names.includes('read_page'));
+    assert.ok(names.includes('resolve_source'));
+    assert.ok(names.includes('submit_result'));
+
+    const page = await call(3, 'tools/call', { name: 'read_page', arguments: { documentId: 'doc-1', pageIndex: 0 } });
+    assert.equal(page.result.isError, false);
+    assert.ok(page.result.content[0].text.includes('Adaptive retrieval improves factual accuracy'));
+
+    const resolved = await call(4, 'tools/call', { name: 'resolve_source', arguments: { identifierOrUrl: '10.1000/xyz' } });
+    assert.equal(resolved.result.isError, false);
+    assert.ok(resolved.result.content[0].text.includes('Resolved 10.1000/xyz'));
+
+    const submitted = await call(5, 'tools/call', {
+      name: 'submit_result',
+      arguments: {
+        title: 'MCP 结论',
+        body: '相关资料存在时可提升准确性 [1]。',
+        citations: [{
+          documentId: 'doc-1',
+          documentHash: sampleHash,
+          pageIndex: 0,
+          quote: 'Adaptive retrieval improves factual accuracy',
+        }],
+      },
+    });
+    assert.equal(submitted.result.isError, false);
+    assert.equal(tools.artifact?.title, 'MCP 结论');
+  } finally {
+    await mcp.close();
+  }
+});

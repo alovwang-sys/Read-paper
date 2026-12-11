@@ -251,6 +251,7 @@ async function readBody(req, signal) {
 
 export function createResearchHandler({ env = process.env, runtimes, ports: allowedPorts, timeoutMs = 180000, searchLiterature, resolveSource, getAIConfig, fetchImpl = fetch } = {}) {
   const codex = runtimes?.codex || createCodexRuntime({ env });
+  const opencode = runtimes?.opencode;
   const ports = new Set(allowedPorts || [Number(env.AI_PORT || 8787), Number(env.AI_APP_PORT || 5173), 5173, 5174, 4173]);
   const active = new Map();
   const reading = new Set();
@@ -289,13 +290,20 @@ export function createResearchHandler({ env = process.env, runtimes, ports: allo
         let probeTimer;
         try { state = await Promise.race([codex.probe({ images: true }), new Promise((_, reject) => { probeTimer = setTimeout(() => reject(new Error()), 22000); })]); }
         catch { state = { state: 'error' }; } finally { clearTimeout(probeTimer); }
+        let opencodeState = { state: 'missing' };
+        if (opencode) {
+          let ocTimer;
+          try { opencodeState = await Promise.race([opencode.probe({}), new Promise((_, reject) => { ocTimer = setTimeout(() => reject(new Error()), 15000); })]); }
+          catch { opencodeState = { state: 'error' }; } finally { clearTimeout(ocTimer); }
+        }
         const piConfig = getAIConfig?.();
         const piReady = Boolean(piConfig?.key);
+        const opencodeReady = opencodeState.state === 'ready';
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
         res.end(JSON.stringify({ connections: [
           { id: 'codex', research: state.state === 'ready', images: state.state === 'ready' && state.images === true, detail: state.state === 'ready' ? '使用已登录的本机 Codex，已接资料目录、逐页阅读与引用草稿工具。每轮使用隔离新会话。' + (state.images ? '当前模型支持图片附件与绘图选区。' : '当前模型图片能力尚未确认；可明确选择仅文字与结构。') : 'Codex 尚未就绪；请在设置中安装、登录或重新检测本机连接。' },
           { id: 'claude', research: false, images: false, detail: '原生文字会话仍可用；本版尚未接入应用研究工具。' },
-          { id: 'opencode', research: false, images: false, detail: '原生文字会话仍可用；本版尚未接入应用研究工具。' },
+          { id: 'opencode', research: opencodeReady, images: false, detail: opencodeReady ? '使用本机 OpenCode，已通过隔离 MCP 接入资料目录、逐页阅读、文献检索与引用草稿工具，无需绑定本地目录。' : opencode ? (opencodeState.detail || 'OpenCode 尚未就绪；请检查本机 OpenCode 登录与模型选择。') : '原生文字会话仍可用；本版尚未接入应用研究工具。' },
           { id: 'model', research: piReady, images: piReady && Boolean(piConfig?.images), detail: piReady ? `内置 Pi 研究助手（${piConfig.model}），已接资料目录、逐页阅读、文献检索、来源解析与引用草稿工具，无需绑定本地目录。` : '尚未配置 API Key；请在左下角「设置 · AI」填入密钥即可启用内置 Pi 研究助手。' },
           { id: 'demo', research: false, images: false, detail: '固定演示保留；不能执行真实研究。' },
         ] }));
@@ -309,7 +317,11 @@ export function createResearchHandler({ env = process.env, runtimes, ports: allo
       try { input = validateResearchInput(await readBody(req, bodyController.signal)); }
       finally { reading.delete(bodyController); }
       if (closed || bodyController.signal.aborted || res.destroyed) throw error(499, '研究已停止。', 'stopped');
-      if (!['codex', 'model'].includes(input.connectionId)) throw error(400, '此连接尚未接入应用研究工具；可继续使用原有文字会话。');
+      if (!['codex', 'model', 'opencode'].includes(input.connectionId)) throw error(400, '此连接尚未接入应用研究工具；可继续使用原有文字会话。');
+      if (input.connectionId === 'opencode' && !opencode) throw error(400, '此连接尚未接入应用研究工具；可继续使用原有文字会话。');
+      if (input.connectionId === 'opencode' && (input.images?.length || input.drawing?.mode === 'image')) {
+        throw error(400, 'OpenCode 研究连接当前仅支持文字资料，请移除图片或切换到支持识图的模型。', 'images_unsupported');
+      }
       const piConfig = input.connectionId === 'model' ? getAIConfig?.() : undefined;
       if (input.connectionId === 'model' && !piConfig?.key) throw error(503, '尚未配置 API Key，请先在左下角「设置 · AI」填写模型密钥。', 'not_configured');
       if (input.connectionId === 'model' && (input.images?.length || input.drawing?.mode === 'image') && !piConfig?.images) {
@@ -365,6 +377,25 @@ export function createResearchHandler({ env = process.env, runtimes, ports: allo
               if (deltaText.trim()) armTimer();
               send({ type: 'delta', text: deltaText });
             }
+          },
+        });
+      } else if (input.connectionId === 'opencode') {
+        await send({ type: 'progress', text: 'OpenCode 正在通过隔离研究工具查阅本轮授权资料' });
+        result = await opencode.run({
+          cwd,
+          prompt: userPrompt,
+          title: input.prompt.slice(0, 80),
+          signal: controller.signal,
+          researchTools: tools,
+          onActivity: armTimer,
+          onEvent(event) {
+            if (controller.signal.aborted || !active.has(key) || res.writableEnded) return;
+            if (event.type === 'delta' && typeof event.text === 'string') { if (event.text.trim()) armTimer(); send({ type: 'delta', text: event.text }); }
+            if (event.type === 'progress' && event.kind === 'tool' && event.id && event.toolName && event.status) {
+              const state = JSON.stringify([event.toolName, event.status]);
+              if (toolActivity.get(event.id) !== state) { toolActivity.set(event.id, state); armTimer(); }
+            }
+            if (event.type === 'progress' && event.kind === 'status' && typeof event.text === 'string') send({ type: 'progress', text: event.text.slice(0, 2000) });
           },
         });
       } else {

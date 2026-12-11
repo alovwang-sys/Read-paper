@@ -5,6 +5,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { projectDirectory, runNativeProcess, runtimeError } from './claude-runtime.mjs';
 import { readPaperHistoryMessage } from './codex-runtime.mjs';
+import { startResearchMcpServer } from './research-mcp.mjs';
 
 const AGENT = 'read-paper';
 const DENY_TOOLS = [{ action: '*', resource: '*', effect: 'deny' }];
@@ -186,12 +187,12 @@ export function createOpenCodeRuntime({ executable, spawnImpl = spawn, env = pro
         return status({ state: error.code === 'not-installed' ? 'not-installed' : 'error', ...(version ? { version } : {}), detail: error.code === 'not-installed' ? '未安装 OpenCode CLI。' : ['sandbox_unavailable', 'model_required', 'config_unavailable'].includes(error.code) ? error.message : '无法检测 OpenCode，请检查本机 CLI 配置后重试。' });
       }
     },
-    async run({ prompt, title, cwd, materialCwd, nativeSessionId, nativeModel, signal, onEvent = () => {} }) {
+    async run({ prompt, title, cwd, materialCwd, nativeSessionId, nativeModel, signal, researchTools, onActivity = () => {}, onEvent = () => {} }) {
       if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 2_000_000) throw runtimeError('发送给 OpenCode 的文字无效。', 'invalid_input');
       if (nativeSessionId && !/^ses_[a-zA-Z0-9]{1,100}$/.test(nativeSessionId)) throw runtimeError('OpenCode 会话标识无效。', 'invalid_session');
       const selected = await connection(signal, nativeModel, Boolean(nativeSessionId));
       let announcedSession = false;
-      if (materialCwd) {
+      if (materialCwd && !researchTools) {
         cwd = await projectDirectory(cwd);
         if (nativeSessionId) {
           const existing = await getProjectSession(cwd, nativeSessionId, signal);
@@ -208,6 +209,7 @@ export function createOpenCodeRuntime({ executable, spawnImpl = spawn, env = pro
         if (Object.hasOwn(active, nativeSessionId)) throw runtimeError('此会话正在 OpenCode 原生应用中运行，请完成后再继续。', 'session_busy');
       }
       const configDir = await mkdtemp(join(tmpdir(), 'read-paper-opencode-config-'));
+      let mcp;
       let sessionId = nativeSessionId;
       let body = '';
       let completed = false;
@@ -216,15 +218,46 @@ export function createOpenCodeRuntime({ executable, spawnImpl = spawn, env = pro
       const seenParts = new Set();
       const messageIds = new Set();
       let unboundText = false;
-      const args = materialCwd ? ['run', '--format', 'json'] : ['run', '--standalone', '--format', 'json', '--agent', AGENT];
+      const args = materialCwd && !researchTools
+        ? ['run', '--format', 'json']
+        : ['run', '--standalone', ...(researchTools ? ['--auto'] : []), '--format', 'json', '--agent', AGENT];
       if (selected.model) args.push('--model', selected.model);
       if (nativeSessionId) args.push('--session', nativeSessionId);
       try {
+        let runtimeConfig = { ...CONFIG, providers: selected.providers };
+        if (researchTools) {
+          mcp = await startResearchMcpServer(researchTools, { onActivity });
+          const researchPermissions = [{ action: 'mcp*', resource: '*', effect: 'allow' }, ...DENY_TOOLS];
+          runtimeConfig = {
+            permissions: researchPermissions,
+            agents: {
+              [AGENT]: {
+                description: researchTools.instructions || 'Papertrail research assistant using only the provided papertrail MCP tools.',
+                mode: 'primary',
+                permissions: researchPermissions,
+              },
+            },
+            update: 'disable',
+            share: 'disabled',
+            snapshots: false,
+            plugins: ['-opencode.tool.*', '-opencode.tools', '-opencode.config.compatibility', '-opencode.config.instruction'],
+            mcp: {
+              servers: {
+                papertrail: {
+                  type: 'remote',
+                  url: mcp.url,
+                  headers: { Authorization: `Bearer ${mcp.token}` },
+                },
+              },
+            },
+            providers: selected.providers,
+          };
+        }
         const startedAt = Date.now();
         const response = await invoke(args, {
-          cwd, input: prompt, signal,
+          cwd, input: researchTools ? `${researchTools.instructions}\n\n${prompt}` : prompt, signal,
           // Isolate config discovery while retaining the CLI's own credential and session store.
-          env: { ...env, OPENCODE_CONFIG: '', OPENCODE_CONFIG_DIR: configDir, OPENCODE_DISABLE_PROJECT_CONFIG: '1', OPENCODE_CONFIG_PROJECT_DISABLE: '1', OPENCODE_DISABLE_CLAUDE_CODE: '1', OPENCODE_CONFIG_CONTENT: JSON.stringify({ ...CONFIG, providers: selected.providers }) },
+          env: { ...env, OPENCODE_CONFIG: '', OPENCODE_CONFIG_DIR: configDir, OPENCODE_DISABLE_PROJECT_CONFIG: '1', OPENCODE_CONFIG_PROJECT_DISABLE: '1', OPENCODE_DISABLE_CLAUDE_CODE: '1', OPENCODE_CONFIG_CONTENT: JSON.stringify(runtimeConfig) },
           onLine(line) {
             const event = JSON.parse(line);
             if (event.sessionID) {
@@ -237,14 +270,22 @@ export function createOpenCodeRuntime({ executable, spawnImpl = spawn, env = pro
               if (!/^msg_[a-zA-Z0-9]{1,100}$/.test(event.part.messageID || '')) unboundText = true;
               if (event.part.id) seenParts.add(event.part.id);
               body += event.part.text;
+              onActivity();
               onEvent({ type: 'delta', text: event.part.text });
             } else if (event.type === 'step_start') {
               completed = false;
-              onEvent({ type: 'progress', kind: 'status', text: 'OpenCode 正在阅读已发送的文字' });
+              onActivity();
+              onEvent({ type: 'progress', kind: 'status', text: researchTools ? 'OpenCode 正在查阅研究资料' : 'OpenCode 正在阅读已发送的文字' });
             } else if (event.type === 'tool_use') {
-              onEvent({ type: 'progress', kind: 'permission', text: 'OpenCode 工具请求已拒绝；当前连接仅支持文字问答。' });
-              if (event.part?.state?.status === 'completed') failed = runtimeError('OpenCode 执行了未开放的工具，已中止连接。', 'permission_error');
-              if (failed) throw failed;
+              const toolName = String(event.part?.tool || event.part?.name || '');
+              if (researchTools && /papertrail|search_sources|read_page|search_literature|resolve_source|submit_result/i.test(toolName)) {
+                onActivity();
+                onEvent({ type: 'progress', kind: 'tool', id: event.part?.id || toolName, toolName, status: event.part?.state?.status || 'running' });
+              } else {
+                onEvent({ type: 'progress', kind: 'permission', text: 'OpenCode 工具请求已拒绝；当前连接仅开放研究资料工具。' });
+                if (event.part?.state?.status === 'completed') failed = runtimeError('OpenCode 执行了未开放的工具，已中止连接。', 'permission_error');
+                if (failed) throw failed;
+              }
             } else if (event.type === 'error') {
               failed = event.error?.type === 'provider.rate-limit' || event.error?.status === 429
                 ? runtimeError('OpenCode 供应商限制了请求频率或额度，请稍后重试。', 'rate_limited')
@@ -255,12 +296,12 @@ export function createOpenCodeRuntime({ executable, spawnImpl = spawn, env = pro
         if (failed) throw failed;
         if (response.code !== 0) throw runtimeError('OpenCode 进程退出，请检查本机 CLI 配置后重试。');
         // v2 can backfill text after session.wait without draining step_finish; verify this turn, never an older answer.
-        if (!completed && !finishReceived && materialCwd && sessionId && body.trim() && !unboundText && messageIds.size === 1)
+        if (!completed && !finishReceived && materialCwd && !researchTools && sessionId && body.trim() && !unboundText && messageIds.size === 1)
           completed = await nativeCompletion(cwd, sessionId, [...messageIds][0], body, startedAt, signal);
-        if (!completed || !body.trim() || !sessionId) throw runtimeError('OpenCode 回答中断，已保留收到的内容。', 'stream_interrupted');
+        if (!completed || (!body.trim() && !researchTools?.artifact) || !sessionId) throw runtimeError('OpenCode 回答中断，已保留收到的内容。', 'stream_interrupted');
         return { body, nativeSessionId: sessionId, ...(selected.model ? { model: selected.model } : {}) };
       } catch (error) {
-        if (materialCwd && ['stopped', 'timeout', 'protocol_error', 'permission_error', 'output_limit'].includes(error.code)) {
+        if (materialCwd && !researchTools && ['stopped', 'timeout', 'protocol_error', 'permission_error', 'output_limit'].includes(error.code)) {
           try {
             // A shared run outlives its CLI; stop only the session this invocation actually started.
             const response = await invoke(['api', 'POST', `/api/session/${nativeSessionId}/interrupt?resume=false`], { cwd, timeoutMs: 5000 });
@@ -270,7 +311,10 @@ export function createOpenCodeRuntime({ executable, spawnImpl = spawn, env = pro
           } catch { throw runtimeError('OpenCode 本轮停止状态尚未确认；请先在原生应用核对记录，再决定是否重发。', 'stop_unconfirmed'); }
         }
         throw error;
-      } finally { await rm(configDir, { recursive: true, force: true }); }
+      } finally {
+        if (mcp) await mcp.close().catch(() => {});
+        await rm(configDir, { recursive: true, force: true });
+      }
     },
   };
 }

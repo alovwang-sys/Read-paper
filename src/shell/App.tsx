@@ -588,13 +588,20 @@ export function App() {
                 <Menu size={17} />
               </button>
             )}
-            {canGoBack && (
+            {(canGoBack || (chatFocus && totalOpenTabs > 0)) && (
               <button
                 type="button"
                 className="icon-button"
-                aria-label="返回上一页"
-                title="返回上一页"
-                onClick={() => actions.back('main')}
+                aria-label={chatFocus ? '返回文献' : '返回上一页'}
+                title={chatFocus ? '返回文献' : '返回上一页'}
+                onClick={() => {
+                  if (chatFocus) {
+                    setChatFocus(false);
+                    actions.setPanel('ai', true);
+                  } else {
+                    actions.back('main');
+                  }
+                }}
               >
                 <ArrowLeft size={16} />
               </button>
@@ -624,7 +631,8 @@ export function App() {
 
           <div className="header-actions">
             <DesktopWindowControls />
-            {!session.sourcePreview &&
+            {!chatFocus &&
+              !session.sourcePreview &&
               active.kind === 'document' &&
               hasFullText(data.documents[active.id]) && (
                 <button

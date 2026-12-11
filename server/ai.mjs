@@ -4,6 +4,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { createAgentHandler } from './agents.mjs';
+import { createOpenCodeRuntime } from './opencode-runtime.mjs';
 import { createSourceHandler, createSourceService } from './sources.mjs';
 import { IMAGE_LIMITS, decodeImageDataURL } from './images.mjs';
 import { runPiCompletion } from './pi-runtime.mjs';
@@ -277,7 +278,7 @@ export function createAIHandler({ env = process.env, fetchImpl = fetch, timeoutM
   const literature = createLiteratureHandler({ env, fetchImpl });
   const research = createResearchHandler({
     env,
-    runtimes: agentRuntimes,
+    runtimes: { ...agentRuntimes, opencode: agentRuntimes?.opencode || createOpenCodeRuntime({ env }) },
     ports: [...config.ports],
     searchLiterature: literature.search,
     resolveSource: (identifierOrUrl, signal) => sourceService.resolve(identifierOrUrl, { signal }),
