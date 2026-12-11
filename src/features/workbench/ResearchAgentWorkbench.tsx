@@ -68,16 +68,16 @@ export function ResearchAgentHome({ researchId }: { researchId: string }) {
   const nearBottom = useRef(false);
   const [newReply, setNewReply] = useState(false);
   const previousTurn = useRef<{ conversationId?: string; id?: string; status?: string; body?: string; searches?: string }>({});
-  const restoreScroll = conversation?.researchScrollTop ?? 0;
+  const restoreScroll = conversation?.researchScrollTop;
   useLayoutEffect(() => {
     const element = scroll.current, id = conversation?.id;
     if (!element || !id) return;
-    element.scrollTop = restoreScroll;
+    element.scrollTop = typeof restoreScroll === 'number' ? restoreScroll : element.scrollHeight;
     let lastTop = element.scrollTop;
     nearBottom.current = element.scrollTop + element.clientHeight >= element.scrollHeight - 100;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const save = () => {
-      const top = lastTop;
+      const top = nearBottom.current ? undefined : lastTop;
       const current = actions.getState().data.conversations[id];
       if (current && current.researchScrollTop !== top) actions.updateData(next => { next.conversations[id].researchScrollTop = top; });
     };
