@@ -16,7 +16,7 @@ import { stopAllResearchRuns } from './research-agent';
 import { briefMaterial, PaperBriefSourceError, preparePaperBrief, stopPaperBriefs } from './paper-brief';
 
 export type AIConfig = {
-  configured: boolean; model: string; provider: string; images: boolean; mode: 'live' | 'demo';
+  configured: boolean; model: string; baseUrl?: string; provider: string; images: boolean; mode: 'live' | 'demo';
   runtime?: 'pi';
   limits: { maxInputChars: number; maxImages: number; maxImageBytes: number };
 };
@@ -27,6 +27,25 @@ export async function getAIConfig(): Promise<AIConfig> {
   const response = await fetch('/api/ai/config');
   if (!response.ok) throw new Error('AI 服务尚未就绪，请检查本地服务后重试。');
   return response.json();
+}
+
+export async function saveAIConfig(payload: {
+  apiKey?: string;
+  baseUrl?: string;
+  model?: string;
+  images?: boolean;
+  clearKey?: boolean;
+}): Promise<AIConfig> {
+  const response = await fetch('/api/ai/config', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(typeof data?.error === 'string' ? data.error : '保存 AI 配置失败，请检查输入后重试。');
+  }
+  return data as AIConfig;
 }
 export function historyForConversation(data: WorkspaceData, conversationId: string, excludeId?: string): AIHistoryTurn[] {
   const conversation = data.conversations[conversationId];

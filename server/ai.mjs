@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { timingSafeEqual } from 'node:crypto';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { createAgentHandler } from './agents.mjs';
 import { createSourceHandler } from './sources.mjs';
@@ -25,6 +26,17 @@ const invalid = (message = '请求格式不正确。') => new AIError(400, 'inva
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const hasOnly = (value, keys) => Object.keys(value).every((key) => keys.includes(key));
 
+function providerName(baseUrl) {
+  const host = new URL(baseUrl).hostname.toLowerCase();
+  if (host.includes('bigmodel.cn')) return '智谱';
+  if (host.includes('deepseek.com')) return 'DeepSeek';
+  if (host.includes('openai.com')) return 'OpenAI';
+  if (host.includes('openrouter.ai')) return 'OpenRouter';
+  if (host.includes('moonshot.cn')) return 'Moonshot';
+  if (host.includes('generativelanguage.googleapis.com')) return 'Gemini';
+  return '自定义兼容接口';
+}
+
 function settings(env) {
   const model = env.AI_MODEL?.trim() || 'glm-5.3-flash';
   const port = Number(env.AI_PORT || 8787);
@@ -43,17 +55,47 @@ function settings(env) {
   if (key.length > 4096 || /[^\x21-\x7E]/.test(key)) {
     throw new Error('API 密钥格式不正确：请只粘贴控制台密钥，不要包含说明文字、内部空白或非英文字符。');
   }
+  const baseUrl = base.href.replace(/\/$/, '');
   return {
     model, port,
     key,
-    endpoint: `${base.href.replace(/\/$/, '')}/chat/completions`,
+    baseUrl,
+    endpoint: `${baseUrl}/chat/completions`,
     images: env.AI_IMAGES === 'true',
     ports: new Set([port, appPort, 5173, 5174, 4173]),
   };
 }
 
 function publicSettings(config) {
-  return { configured: Boolean(config.key), model: config.model, provider: '智谱', images: config.images, mode: config.key ? 'live' : 'demo', runtime: 'pi', tools: [], limits: LIMITS };
+  return {
+    configured: Boolean(config.key),
+    model: config.model,
+    provider: providerName(config.baseUrl),
+    images: config.images,
+    mode: config.key ? 'live' : 'demo',
+    runtime: 'pi',
+    tools: [],
+    limits: LIMITS,
+  };
+}
+
+function persistEnvFile(envFile, updates) {
+  let existing = '';
+  try { existing = readFileSync(envFile, 'utf8'); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  const lines = existing ? existing.split(/\r?\n/) : [];
+  const remaining = new Map(Object.entries(updates));
+  const next = lines.map((line) => {
+    const match = line.match(/^\s*([A-Z0-9_]+)\s*=/);
+    if (match && remaining.has(match[1])) {
+      const value = remaining.get(match[1]);
+      remaining.delete(match[1]);
+      return `${match[1]}=${value}`;
+    }
+    return line;
+  });
+  for (const [k, v] of remaining) next.push(`${k}=${v}`);
+  const content = `${next.filter((line, idx, arr) => idx < arr.length - 1 || line !== '').join('\n')}\n`;
+  writeFileSync(envFile, content, { encoding: 'utf8', mode: 0o600 });
 }
 
 export function validateAISettings(env = process.env) {
@@ -227,8 +269,8 @@ function upstreamError(status) {
   return new AIError(502, 'upstream_error', '模型服务暂时不可用，请稍后手动重试。');
 }
 
-export function createAIHandler({ env = process.env, fetchImpl = fetch, timeoutMs = 120_000, localToken, agentRuntimes, sourceOptions } = {}) {
-  const config = settings(env);
+export function createAIHandler({ env = process.env, fetchImpl = fetch, timeoutMs = 120_000, localToken, agentRuntimes, sourceOptions, envFile } = {}) {
+  let config = settings(env);
   const agents = createAgentHandler({ env, runtimes: agentRuntimes, ports: [...config.ports] });
   const sources = createSourceHandler(sourceOptions);
   const literature = createLiteratureHandler({ env, fetchImpl });
@@ -267,6 +309,34 @@ export function createAIHandler({ env = process.env, fetchImpl = fetch, timeoutM
       if (await literature(req, res)) return;
       if (await agents(req, res)) return;
       if (req.url === '/api/ai/config' && req.method === 'GET') {
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.end(JSON.stringify(publicSettings(config)));
+        return;
+      }
+      if (req.url === '/api/ai/config' && req.method === 'POST') {
+        const body = await readBody(req);
+        if (!isRecord(body) || !hasOnly(body, ['apiKey', 'baseUrl', 'model', 'images', 'clearKey'])) {
+          throw invalid('配置格式不正确。');
+        }
+        const nextEnv = {
+          ...env,
+          AI_API_KEY: body.clearKey ? '' : (typeof body.apiKey === 'string' && body.apiKey.trim() ? body.apiKey.trim() : config.key),
+          AI_BASE_URL: typeof body.baseUrl === 'string' && body.baseUrl.trim() ? body.baseUrl.trim() : config.baseUrl,
+          AI_MODEL: typeof body.model === 'string' && body.model.trim() ? body.model.trim() : config.model,
+          AI_IMAGES: typeof body.images === 'boolean' ? String(body.images) : String(config.images),
+        };
+        let nextConfig;
+        try { nextConfig = settings(nextEnv); }
+        catch (err) { throw invalid(err instanceof Error ? err.message : '配置无效。'); }
+        config = nextConfig;
+        if (envFile) {
+          persistEnvFile(envFile, {
+            AI_API_KEY: config.key,
+            AI_BASE_URL: config.baseUrl,
+            AI_MODEL: config.model,
+            AI_IMAGES: String(config.images),
+          });
+        }
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
         res.end(JSON.stringify(publicSettings(config)));
         return;
@@ -337,7 +407,7 @@ export function createAIHandler({ env = process.env, fetchImpl = fetch, timeoutM
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try { process.loadEnvFile('.env.local'); } catch (error) { if (error.code !== 'ENOENT') throw new Error('无法加载 .env.local，请检查文件格式。'); }
-  const handler = createAIHandler();
+  const handler = createAIHandler({ envFile: '.env.local' });
   const port = Number(process.env.AI_PORT || 8787);
   const server = createServer(handler);
   server.requestTimeout = 30_000;
