@@ -232,9 +232,7 @@ export function parseHTMLMetadata(html, sourceURL, now = new Date().toISOString(
   return result;
 }
 
-function parseArxiv(xml, id, sourceURL, now) {
-  const entry = xml.match(/<entry\b[^>]*>([\s\S]*?)<\/entry>/i)?.[1];
-  if (!entry) throw failure('arXiv 暂未返回文献信息。');
+function parseArxivEntry(entry, id, sourceURL, now) {
   const get = name => entry.match(new RegExp(`<${name}\\b[^>]*>([\\s\\S]*?)<\\/${name}>`, 'i'))?.[1];
   const title = plain(get('title'), 2000);
   if (!title || /^error$/i.test(title)) throw failure('arXiv 未找到该论文。');
@@ -244,6 +242,34 @@ function parseArxiv(xml, id, sourceURL, now) {
   return { title, ...(authors ? { authors } : {}), ...(get('published')?.match(/\d{4}/) ? { year: get('published').match(/\d{4}/)[0] } : {}),
     ...(summary ? { abstract: { text: summary, url: sourceURL, retrievedAt: now } } : {}), metadataSource: sourceURL,
     pdfUrl: optionalURL(pdf?.href) || `https://arxiv.org/pdf/${id}` };
+}
+
+function parseArxiv(xml, id, sourceURL, now) {
+  const entry = xml.match(/<entry\b[^>]*>([\s\S]*?)<\/entry>/i)?.[1];
+  if (!entry) throw failure('arXiv 暂未返回文献信息。');
+  return parseArxivEntry(entry, id, sourceURL, now);
+}
+
+const normalizeTitle = value => String(value || '').toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]+/g, ' ').trim();
+
+async function findArxivByExactTitle(title, read, signal, now) {
+  const target = normalizeTitle(title);
+  if (target.length < 12) return undefined;
+  const query = `ti:"${title.replace(/["\\]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200)}"`;
+  const url = `https://export.arxiv.org/api/query?search_query=${encodeURIComponent(query)}&max_results=3`;
+  const result = await read(url, { signal });
+  const xml = result.bytes.toString('utf8');
+  for (const match of xml.matchAll(/<entry\b[^>]*>([\s\S]*?)<\/entry>/gi)) {
+    const entry = match[1];
+    const entryTitle = plain(entry.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i)?.[1], 2000);
+    if (normalizeTitle(entryTitle) !== target) continue;
+    const rawId = plain(entry.match(/<id\b[^>]*>([\s\S]*?)<\/id>/i)?.[1], 500);
+    const arxivId = rawId.replace(/^https?:\/\/arxiv\.org\/abs\//i, '').trim();
+    if (!ARXIV.test(arxivId)) continue;
+    const parsed = parseArxivEntry(entry, arxivId, result.url, now);
+    return { ...parsed, identifiers: { arxiv: arxivId } };
+  }
+  return undefined;
 }
 
 function parseCrossref(json, sourceURL, now) {
@@ -305,6 +331,20 @@ export function createSourceService(options = {}) {
       } catch (error) {
         throwIfAborted(signal);
         candidate.warning = error instanceof SourceError ? error.message : '暂未取得文献信息，仍可先收下链接，之后补齐。';
+      }
+      // If a published paper (e.g., conference proceedings DOI) lacks an open PDF, check arXiv by exact title.
+      if (!candidate.pdfUrl && candidate.kind === 'paper' && candidate.title && candidate.title !== candidate.identifiers?.doi && !options.requestImpl) {
+        try {
+          const preprint = await findArxivByExactTitle(candidate.title, read, signal, now);
+          if (preprint) {
+            if (preprint.pdfUrl) candidate.pdfUrl = preprint.pdfUrl;
+            if (!candidate.abstract && preprint.abstract) candidate.abstract = preprint.abstract;
+            if (preprint.identifiers?.arxiv) candidate.identifiers = { ...candidate.identifiers, arxiv: preprint.identifiers.arxiv };
+            delete candidate.warning;
+          }
+        } catch (error) {
+          throwIfAborted(signal);
+        }
       }
       return candidate;
     },
