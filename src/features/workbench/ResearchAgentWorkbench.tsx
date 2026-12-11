@@ -44,7 +44,7 @@ export function ResearchAgentTurn({ researchId, request, index, busy }: { resear
       <div className="research-agent-message-heading"><span>{connectionLabel(request.connectionId)}</span><small>{statusLabels[request.status]}{request.mode === 'demo' ? ' · 演示' : ''}{request.superseded ? ' · 已有更新版本' : ''}</small></div>
       {!!body.trim() && <MarkdownContent text={body} onCitation={showCitation}/>}
       {!!run?.literatureSearches?.length && <ResearchLiteratureGroup request={request} searches={run.literatureSearches}/>}
-      {request.status !== 'generating' && <SourceRecommendations request={request}/>}
+      {request.status !== 'generating' && !run?.literatureSearches?.some(search => search.candidates.length > 0) && <SourceRecommendations request={request}/>}
       {request.status === 'generating' && <p className="research-agent-progress" role="status"><span className="research-agent-pulse"/>{request.events?.at(-1)?.text || '正在连接 Agent…'}</p>}
       {draft && <button className="research-agent-artifact-link" aria-label={`打开成果：${draft.title}`} onClick={() => actions.openResource({ kind: 'draft', id: draft.id }, { scope: { kind: 'research', researchId }, target: 'main' })}><BookOpen size={19}/><span><strong>{draft.title}</strong><small>{run?.suggestion ? '修改建议 · 原稿尚未覆盖' : '独立成果 · 可编辑与核查引用'}</small></span><ArrowUpRight size={16}/></button>}
       {run?.draftId && !draft && <p className="research-agent-error">这轮关联的成果已缺失，对话记录仍然保留。</p>}

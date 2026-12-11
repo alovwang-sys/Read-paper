@@ -1050,11 +1050,14 @@
 }
 
 .companion-ai-wrap.is-fullscreen .companion-ai-body {
-  align-items: center;
+  align-items: stretch;
+}
+
+.companion-ai-wrap.is-fullscreen .research-agent-conversation-scroll {
+  width: 100%;
 }
 
 .companion-ai-wrap.is-fullscreen .research-agent-home,
-.companion-ai-wrap.is-fullscreen .research-agent-conversation-scroll,
 .companion-ai-wrap.is-fullscreen .research-agent-dock {
   width: min(100%, 820px);
   margin-inline: auto;
