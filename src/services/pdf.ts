@@ -25,6 +25,10 @@ export function checkPdfBytes(bytes: ArrayBuffer) {
     throw new Error('文件内容不是 PDF，请检查文件后重试。');
 }
 
+export async function parsePdfBytes(bytes: ArrayBuffer) {
+  return parsePdf(bytes);
+}
+
 async function parsePdf(bytes: ArrayBuffer) {
   checkPdfBytes(bytes);
   const loadingTask = getDocument({ data: new Uint8Array(bytes.slice(0)), wasmUrl: '/pdfjs/wasm/' });

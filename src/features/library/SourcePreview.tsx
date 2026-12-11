@@ -1,11 +1,92 @@
-import { useEffect, useState } from 'react';
-import { BookOpen, Check, ExternalLink, FileText, LoaderCircle, RefreshCw } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { BookOpen, Check, ExternalLink, FileText, LoaderCircle, Minus, Plus, RefreshCw } from 'lucide-react';
+import type { PDFDocumentProxy } from 'pdfjs-dist';
 import type { SourceCandidate, SourceDiscovery, WorkspaceScope } from '../../domain/types';
 import { collectSource, findSource, resolveSource, isCollectingSource, sourceRecommendation } from '../../services/sources';
+import { parsePdfBytes } from '../../services/pdf';
 import { useWorkspace } from '../../services/workspace';
 import { externalSourceUrl } from './SourcesView';
 import './library.css';
 import './source-intake.css';
+
+function PreviewPdfPage({
+  pdf,
+  pageNumber,
+  scale,
+}: {
+  pdf: PDFDocumentProxy;
+  pageNumber: number;
+  scale: number;
+}) {
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [visible, setVisible] = useState(pageNumber <= 3);
+  const [size, setSize] = useState<{ width: number; height: number }>({ width: 680, height: 880 });
+
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el || visible) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisible(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: '600px 0px' },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [visible]);
+
+  useEffect(() => {
+    if (!visible) return;
+    let cancelled = false;
+    let renderTask: { cancel(): void; promise: Promise<void> } | undefined;
+
+    void pdf
+      .getPage(pageNumber)
+      .then((page) => {
+        if (cancelled) return;
+        const viewport = page.getViewport({ scale });
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const cssWidth = Math.round(viewport.width);
+        const cssHeight = Math.round(viewport.height);
+        setSize({ width: cssWidth, height: cssHeight });
+
+        const canvas = canvasRef.current;
+        if (!canvas) return;
+        canvas.width = Math.round(viewport.width * dpr);
+        canvas.height = Math.round(viewport.height * dpr);
+        canvas.style.width = `${cssWidth}px`;
+        canvas.style.height = `${cssHeight}px`;
+
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        renderTask = page.render({ canvasContext: ctx, viewport, canvas });
+        return renderTask.promise;
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+      renderTask?.cancel();
+    };
+  }, [pdf, pageNumber, scale, visible]);
+
+  return (
+    <div
+      ref={wrapRef}
+      className="source-preview-pdf-page"
+      style={{ width: size.width, minHeight: size.height }}
+      data-preview-page={pageNumber}
+    >
+      <canvas ref={canvasRef} />
+      <span className="source-preview-page-num">第 {pageNumber} 页</span>
+    </div>
+  );
+}
 
 export function SourcePreview({
   candidate,
@@ -25,10 +106,11 @@ export function SourcePreview({
   const [retry, setRetry] = useState(0);
 
   const [tab, setTab] = useState<'pdf' | 'info'>('info');
-  const [pdfUrl, setPdfUrl] = useState<string>();
+  const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy>();
   const [pdfLoading, setPdfLoading] = useState(false);
   const [pdfError, setPdfError] = useState('');
   const [pdfRetry, setPdfRetry] = useState(0);
+  const [scale, setScale] = useState(1.25);
 
   useEffect(() => {
     let active = true;
@@ -54,17 +136,17 @@ export function SourcePreview({
     };
   }, [candidate.url, retry]);
 
-  // Automatically fetch a temporary in-memory PDF preview when a public pdfUrl is available
+  // Automatically fetch and render an in-memory PDF.js preview when a public pdfUrl is available
   useEffect(() => {
     const targetPdfUrl = source.pdfUrl;
     if (!targetPdfUrl) {
-      setPdfUrl(undefined);
+      setPdfDoc(undefined);
       setPdfLoading(false);
       setPdfError('');
       return;
     }
     let cancelled = false;
-    let objectUrl: string | undefined;
+    let loadedDoc: PDFDocumentProxy | undefined;
     const controller = new AbortController();
     setPdfLoading(true);
     setPdfError('');
@@ -76,15 +158,20 @@ export function SourcePreview({
     })
       .then(async (response) => {
         if (!response.ok) {
-          const data = await response.json().catch(() => ({}));
+          const body = await response.json().catch(() => ({}));
           throw new Error(
-            typeof data?.error === 'string' ? data.error : '暂未获取到公开 PDF 全文。',
+            typeof body?.error === 'string' ? body.error : '暂未获取到公开 PDF 全文。',
           );
         }
-        const blob = await response.blob();
+        const bytes = await response.arrayBuffer();
         if (cancelled) return;
-        objectUrl = URL.createObjectURL(blob);
-        setPdfUrl(objectUrl);
+        const parsed = await parsePdfBytes(bytes);
+        if (cancelled) {
+          await parsed.loadingTask.destroy().catch(() => {});
+          return;
+        }
+        loadedDoc = parsed;
+        setPdfDoc(parsed);
         setTab('pdf');
       })
       .catch((err) => {
@@ -99,7 +186,7 @@ export function SourcePreview({
     return () => {
       cancelled = true;
       controller.abort();
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      if (loadedDoc) void loadedDoc.loadingTask.destroy().catch(() => {});
     };
   }, [source.pdfUrl, pdfRetry]);
 
@@ -129,7 +216,7 @@ export function SourcePreview({
   };
 
   return (
-    <div className={`source-preview-shell ${tab === 'pdf' && pdfUrl ? 'is-pdf-mode' : ''}`}>
+    <div className={`source-preview-shell ${tab === 'pdf' && pdfDoc ? 'is-pdf-mode' : ''}`}>
       <header className="source-preview-bar">
         <div className="source-preview-bar-left">
           <div className="companion-subtabs" role="tablist" aria-label="文献预览模式">
@@ -137,15 +224,15 @@ export function SourcePreview({
               type="button"
               role="tab"
               aria-selected={tab === 'pdf'}
-              disabled={!pdfUrl && !pdfLoading && !loading}
+              disabled={!pdfDoc && !pdfLoading && !loading}
               onClick={() => setTab('pdf')}
             >
               <FileText size={13} />
               <span>
                 {loading || pdfLoading
                   ? '加载全文中…'
-                  : pdfUrl
-                    ? '全文预览'
+                  : pdfDoc
+                    ? `全文预览（${pdfDoc.numPages} 页）`
                     : '暂无公开 PDF'}
               </span>
             </button>
@@ -160,7 +247,28 @@ export function SourcePreview({
             </button>
           </div>
           {(loading || pdfLoading) && <LoaderCircle size={14} className="spin" aria-hidden="true" />}
-          {!loading && !pdfLoading && !pdfUrl && (
+          {tab === 'pdf' && pdfDoc && (
+            <div className="source-preview-zoom">
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="缩小预览"
+                onClick={() => setScale((s) => Math.max(0.75, +(s - 0.15).toFixed(2)))}
+              >
+                <Minus size={13} />
+              </button>
+              <span>{Math.round((scale / 1.25) * 100)}%</span>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="放大预览"
+                onClick={() => setScale((s) => Math.min(2.2, +(s + 0.15).toFixed(2)))}
+              >
+                <Plus size={13} />
+              </button>
+            </div>
+          )}
+          {!loading && !pdfLoading && !pdfDoc && (
             <button
               type="button"
               className="text-button"
@@ -214,13 +322,18 @@ export function SourcePreview({
         </p>
       )}
 
-      {tab === 'pdf' && pdfUrl ? (
-        <div className="source-preview-pdf-stage">
-          <iframe
-            className="source-preview-pdf-frame"
-            src={pdfUrl}
-            title={`全文预览：${source.title}`}
-          />
+      {tab === 'pdf' && pdfDoc ? (
+        <div className="source-preview-pdf-stage" aria-label="PDF 全文预览区域">
+          <div className="source-preview-pdf-pages">
+            {Array.from({ length: pdfDoc.numPages }, (_, idx) => (
+              <PreviewPdfPage
+                key={`${source.pdfUrl}:${idx + 1}`}
+                pdf={pdfDoc}
+                pageNumber={idx + 1}
+                scale={scale}
+              />
+            ))}
+          </div>
         </div>
       ) : (
         <div className="page-content document-detail source-preview">
@@ -237,10 +350,10 @@ export function SourcePreview({
             {[source.authors, source.year].filter(Boolean).join(' · ') || '作者与年份暂未取得'}
           </p>
 
-          {pdfLoading && (
+          {(loading || pdfLoading) && (
             <div className="source-intake-status" role="status">
               <RefreshCw size={15} />
-              正在为你加载公开 PDF 全文预览…
+              正在为你查找并加载公开 PDF 全文预览…
               <span>无需先加入研究，看完满意再决定收录。</span>
             </div>
           )}
@@ -254,12 +367,6 @@ export function SourcePreview({
               >
                 重试加载全文
               </button>
-            </div>
-          )}
-          {loading && (
-            <div className="source-intake-status" role="status">
-              <RefreshCw size={15} />
-              正在读取文献信息…
             </div>
           )}
           {(resolvingError || source.warning) && (
