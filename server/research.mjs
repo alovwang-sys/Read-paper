@@ -420,7 +420,7 @@ export function createResearchHandler({ env = process.env, runtimes, ports: allo
       if (!res.destroyed) {
         queue = queue.catch(() => {});
         if (!res.headersSent) res.statusCode = timedOut ? 504 : failure.status || (failure.code === 'images_unsupported' ? 400 : 502);
-        await send({ type: 'error', error: timedOut ? '研究长时间未返回新进展，已请求停止；收到的内容已保留。' : failure.status || failure.code === 'images_unsupported' ? failure.message : failure.code === 'stopped' ? '研究已停止。' : '本机 Codex 执行失败，请检查登录、额度或 CLI 连接后重试。' }).catch(() => {});
+        await send({ type: 'error', error: timedOut ? '研究长时间未返回新进展，已请求停止；收到的内容已保留。' : failure.status || failure.code === 'images_unsupported' ? failure.message : failure.code === 'stopped' ? '研究已停止。' : failure.message && failure.code ? failure.message : '研究助手执行失败，请检查登录、密钥、额度或网络连接后重试。' }).catch(() => {});
         res.end();
       }
     } finally {

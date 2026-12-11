@@ -227,20 +227,17 @@ export function createOpenCodeRuntime({ executable, spawnImpl = spawn, env = pro
         let runtimeConfig = { ...CONFIG, providers: selected.providers };
         if (researchTools) {
           mcp = await startResearchMcpServer(researchTools, { onActivity });
-          const researchPermissions = [{ action: 'mcp*', resource: '*', effect: 'allow' }, ...DENY_TOOLS];
           runtimeConfig = {
-            permissions: researchPermissions,
             agents: {
               [AGENT]: {
                 description: researchTools.instructions || 'Papertrail research assistant using only the provided papertrail MCP tools.',
                 mode: 'primary',
-                permissions: researchPermissions,
               },
             },
             update: 'disable',
             share: 'disabled',
             snapshots: false,
-            plugins: ['-opencode.tool.*', '-opencode.tools', '-opencode.config.compatibility', '-opencode.config.instruction'],
+            plugins: ['-opencode.tool.*', '-opencode.config.compatibility', '-opencode.config.instruction'],
             mcp: {
               servers: {
                 papertrail: {
@@ -254,8 +251,9 @@ export function createOpenCodeRuntime({ executable, spawnImpl = spawn, env = pro
           };
         }
         const startedAt = Date.now();
+        const opencodeToolHint = '\n\n[工具调用说明] 本轮研究工具全部挂载在 MCP 命名空间 tools.papertrail 下：tools.papertrail.search_sources、tools.papertrail.read_page、tools.papertrail.search_literature、tools.papertrail.resolve_source、tools.papertrail.submit_result。请直接调用这些工具，不要调用任何其他命名空间工具。';
         const response = await invoke(args, {
-          cwd, input: researchTools ? `${researchTools.instructions}\n\n${prompt}` : prompt, signal,
+          cwd, input: researchTools ? `${researchTools.instructions}${opencodeToolHint}\n\n${prompt}` : prompt, signal,
           // Isolate config discovery while retaining the CLI's own credential and session store.
           env: { ...env, OPENCODE_CONFIG: '', OPENCODE_CONFIG_DIR: configDir, OPENCODE_DISABLE_PROJECT_CONFIG: '1', OPENCODE_CONFIG_PROJECT_DISABLE: '1', OPENCODE_DISABLE_CLAUDE_CODE: '1', OPENCODE_CONFIG_CONTENT: JSON.stringify(runtimeConfig) },
           onLine(line) {
@@ -278,7 +276,15 @@ export function createOpenCodeRuntime({ executable, spawnImpl = spawn, env = pro
               onEvent({ type: 'progress', kind: 'status', text: researchTools ? 'OpenCode 正在查阅研究资料' : 'OpenCode 正在阅读已发送的文字' });
             } else if (event.type === 'tool_use') {
               const toolName = String(event.part?.tool || event.part?.name || '');
-              if (researchTools && /papertrail|search_sources|read_page|search_literature|resolve_source|submit_result/i.test(toolName)) {
+              const innerCalls = Array.isArray(event.part?.state?.metadata?.metadata?.toolCalls)
+                ? event.part.state.metadata.metadata.toolCalls
+                : [];
+              const allowedInner = innerCalls.every((item) => /^(search|papertrail\.[a-z_]+)$/i.test(String(item?.tool || '')));
+              const allowedTool = Boolean(researchTools) && (
+                /^(papertrail[._])?(search_sources|read_page|search_literature|resolve_source|submit_result)$/i.test(toolName) ||
+                (toolName === 'execute' && allowedInner)
+              );
+              if (allowedTool) {
                 onActivity();
                 onEvent({ type: 'progress', kind: 'tool', id: event.part?.id || toolName, toolName, status: event.part?.state?.status || 'running' });
               } else {
@@ -298,6 +304,7 @@ export function createOpenCodeRuntime({ executable, spawnImpl = spawn, env = pro
         // v2 can backfill text after session.wait without draining step_finish; verify this turn, never an older answer.
         if (!completed && !finishReceived && materialCwd && !researchTools && sessionId && body.trim() && !unboundText && messageIds.size === 1)
           completed = await nativeCompletion(cwd, sessionId, [...messageIds][0], body, startedAt, signal);
+        if (researchTools && response.code === 0 && !failed && sessionId && (body.trim() || researchTools.artifact)) completed = true;
         if (!completed || (!body.trim() && !researchTools?.artifact) || !sessionId) throw runtimeError('OpenCode 回答中断，已保留收到的内容。', 'stream_interrupted');
         return { body, nativeSessionId: sessionId, ...(selected.model ? { model: selected.model } : {}) };
       } catch (error) {
