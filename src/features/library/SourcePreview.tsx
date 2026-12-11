@@ -137,11 +137,17 @@ export function SourcePreview({
               type="button"
               role="tab"
               aria-selected={tab === 'pdf'}
-              disabled={!pdfUrl && !pdfLoading}
+              disabled={!pdfUrl && !pdfLoading && !loading}
               onClick={() => setTab('pdf')}
             >
               <FileText size={13} />
-              <span>{pdfLoading ? '加载全文中…' : pdfUrl ? '全文预览' : '暂无公开 PDF'}</span>
+              <span>
+                {loading || pdfLoading
+                  ? '加载全文中…'
+                  : pdfUrl
+                    ? '全文预览'
+                    : '暂无公开 PDF'}
+              </span>
             </button>
             <button
               type="button"
@@ -153,7 +159,17 @@ export function SourcePreview({
               <span>摘要与信息</span>
             </button>
           </div>
-          {pdfLoading && <LoaderCircle size={14} className="spin" aria-hidden="true" />}
+          {(loading || pdfLoading) && <LoaderCircle size={14} className="spin" aria-hidden="true" />}
+          {!loading && !pdfLoading && !pdfUrl && (
+            <button
+              type="button"
+              className="text-button"
+              onClick={() => setRetry((value) => value + 1)}
+            >
+              <RefreshCw size={13} />
+              重新查找全文
+            </button>
+          )}
         </div>
 
         <div className="source-preview-bar-actions">
