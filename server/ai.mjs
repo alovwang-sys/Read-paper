@@ -4,7 +4,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { createAgentHandler } from './agents.mjs';
-import { createSourceHandler } from './sources.mjs';
+import { createSourceHandler, createSourceService } from './sources.mjs';
 import { IMAGE_LIMITS, decodeImageDataURL } from './images.mjs';
 import { runPiCompletion } from './pi-runtime.mjs';
 import { createLiteratureHandler } from './literature.mjs';
@@ -273,8 +273,17 @@ export function createAIHandler({ env = process.env, fetchImpl = fetch, timeoutM
   let config = settings(env);
   const agents = createAgentHandler({ env, runtimes: agentRuntimes, ports: [...config.ports] });
   const sources = createSourceHandler(sourceOptions);
+  const sourceService = createSourceService(sourceOptions);
   const literature = createLiteratureHandler({ env, fetchImpl });
-  const research = createResearchHandler({ env, runtimes: agentRuntimes, ports: [...config.ports], searchLiterature: literature.search });
+  const research = createResearchHandler({
+    env,
+    runtimes: agentRuntimes,
+    ports: [...config.ports],
+    searchLiterature: literature.search,
+    resolveSource: (identifierOrUrl, signal) => sourceService.resolve(identifierOrUrl, { signal }),
+    getAIConfig: () => config,
+    fetchImpl,
+  });
   const active = new Set();
   const controllers = new Set();
   const pending = new Set();

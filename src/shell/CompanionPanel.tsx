@@ -5,7 +5,9 @@ import {
   ChevronDown,
   KeyRound,
   Layers,
+  Maximize2,
   MessageSquare,
+  PanelRight,
   Plus,
   Search,
   Sparkles,
@@ -44,15 +46,20 @@ type Props = {
   onSelectNotesTab: (tab: 'cards' | 'excerpts') => void;
   onClose: () => void;
   onOpenSettings: () => void;
+  onExpandChat?: () => void;
   renderResource: (ref: WorkspaceViewRef, target: ReaderTarget) => ReactNode;
 };
 
-function CompanionAIConversation({
+export function CompanionAIConversation({
   researchId,
   onOpenSettings,
+  fullscreen = false,
+  onToggleFullscreen,
 }: {
   researchId: string;
   onOpenSettings: () => void;
+  fullscreen?: boolean;
+  onToggleFullscreen?: () => void;
 }) {
   const { data, actions } = useWorkspace();
   const current = getActiveConversation(data, researchId);
@@ -60,7 +67,9 @@ function CompanionAIConversation({
   const [query, setQuery] = useState('');
   const wrap = useRef<HTMLDivElement>(null);
   const researchChat =
-    !current || (isResearchConversation(data, current) && (current.connectionId ?? 'codex') === 'codex');
+    !current ||
+    (isResearchConversation(data, current) &&
+      ['codex', 'model'].includes(current.connectionId ?? 'model'));
 
   useEffect(() => {
     setPicker(false);
@@ -91,7 +100,7 @@ function CompanionAIConversation({
   }
 
   function create() {
-    createResearchConversation(researchId, current?.connectionId, { navigate: false });
+    createResearchConversation(researchId, 'model', { navigate: false });
     actions.updateData((next) => {
       next.sessions[researchId].panel.aiView = 'chat';
     });
@@ -101,7 +110,7 @@ function CompanionAIConversation({
   const { main: conversations, discussions } = researchConversationLists(data, researchId, query);
 
   return (
-    <div className="companion-ai-wrap" ref={wrap}>
+    <div className={`companion-ai-wrap ${fullscreen ? 'is-fullscreen' : ''}`} ref={wrap}>
       <div className="companion-ai-subbar">
         <button
           type="button"
@@ -116,6 +125,18 @@ function CompanionAIConversation({
           <ChevronDown size={13} />
         </button>
         <div className="companion-ai-actions">
+          {onToggleFullscreen && (
+            <button
+              type="button"
+              className="companion-expand-btn"
+              aria-label={fullscreen ? '切回右侧伴读' : '只看对话'}
+              title={fullscreen ? '切回右侧伴读' : '隐藏中间文献，只看对话'}
+              onClick={onToggleFullscreen}
+            >
+              {fullscreen ? <PanelRight size={13} /> : <Maximize2 size={13} />}
+              <span>{fullscreen ? '侧边伴读' : '只看对话'}</span>
+            </button>
+          )}
           <button
             type="button"
             className="icon-button"
@@ -224,6 +245,7 @@ export function CompanionPanel({
   onSelectNotesTab,
   onClose,
   onOpenSettings,
+  onExpandChat,
   renderResource,
 }: Props) {
   const { data, session, actions } = useWorkspace();
@@ -351,7 +373,11 @@ export function CompanionPanel({
       <div className={`companion-body mode-${mode}`}>
         {mode === 'ai' ? (
           research ? (
-            <CompanionAIConversation researchId={research.id} onOpenSettings={onOpenSettings} />
+            <CompanionAIConversation
+              researchId={research.id}
+              onOpenSettings={onOpenSettings}
+              onToggleFullscreen={onExpandChat}
+            />
           ) : (
             <AIPanel />
           )

@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import type { ReaderTarget, ResearchViewId, ResourceRef } from '../domain/types';
 import {
+  getActiveConversation,
   resourceExists,
   resourceTitle,
   scopeKey,
@@ -43,7 +44,7 @@ import { paneGroups } from '../services/panes';
 import { DesktopWindowControls } from './DesktopWindowControls';
 import { researchViews } from './ResearchNavigation';
 import { MinimalSidebar } from './MinimalSidebar';
-import { CompanionPanel } from './CompanionPanel';
+import { CompanionAIConversation, CompanionPanel } from './CompanionPanel';
 import { BackupControls } from '../features/settings/BackupControls';
 import { AISettingsForm } from '../features/settings/AISettingsForm';
 import './workbench-shell.css';
@@ -96,6 +97,7 @@ export function App() {
 
   const [narrow, setNarrow] = useState(window.innerWidth <= 1024);
   const [navigationOpen, setNavigationOpen] = useState(false);
+  const [chatFocus, setChatFocus] = useState(false);
   const [dialog, setDialog] = useState<'new' | 'search' | 'settings' | null>(null);
   const [search, setSearch] = useState('');
   const lastFocus = useRef<HTMLElement | null>(null);
@@ -111,13 +113,15 @@ export function App() {
     typeof data.sidebarWidth === 'number' && Number.isFinite(data.sidebarWidth)
       ? Math.max(210, data.sidebarWidth)
       : 236;
-  const panelOpen = session.panel.open;
+  const panelOpen = session.panel.open && !chatFocus;
   const companionMode: 'ai' | 'notes' = session.panel.mode === 'ai' ? 'ai' : 'notes';
   const notesTab: 'cards' | 'excerpts' =
     session.panel.mode === 'excerpts' ? 'excerpts' : 'cards';
+  const currentConversation = research ? getActiveConversation(data, research.id) : undefined;
 
-  const activeTitle =
-    active.kind === 'sourcePreview'
+  const activeTitle = chatFocus
+    ? currentConversation?.title?.trim() || '研究对话'
+    : active.kind === 'sourcePreview'
       ? '资料预览'
       : active.kind === 'researchView'
         ? researchViews.find((item) => item.id === active.id)?.name ?? '研究总览'
@@ -261,17 +265,62 @@ export function App() {
     lastFocus.current?.focus();
   }
 
+  useEffect(() => {
+    setChatFocus(false);
+  }, [research?.id]);
+
   function navigate(view: ResearchViewId) {
+    setChatFocus(false);
     if (research) actions.openResearchView(research.id, view);
     if (narrow) closeNavigation();
   }
 
   function open(ref: ResourceRef, target: 'main' | 'inspector' = 'main') {
+    if (target === 'main' && chatFocus) {
+      setChatFocus(false);
+      actions.setPanel('ai', true);
+    }
     actions.openResource(ref, { scope: data.scope, target });
     if (narrow && target === 'main') closeNavigation();
   }
 
+  function handleSelectConversation(researchId: string, conversationId: string) {
+    if (research?.id !== researchId) actions.switchResearch(researchId);
+    actions.selectConversation(researchId, conversationId, { surface: 'workbench' });
+    actions.updateData((next) => {
+      if (next.sessions[researchId]) next.sessions[researchId].panel.aiView = 'chat';
+    });
+    const readingContent =
+      active.kind === 'document' ||
+      active.kind === 'card' ||
+      active.kind === 'draft' ||
+      active.kind === 'board';
+    if (readingContent && !chatFocus) {
+      actions.setPanel('ai', true);
+    } else {
+      setChatFocus(true);
+      actions.setPanel('ai', false);
+    }
+    if (narrow) closeNavigation();
+  }
+
+  function handleStartResourceDrag() {
+    if (chatFocus) {
+      setChatFocus(false);
+      actions.setPanel('ai', true);
+    }
+  }
+
   function toggleCompanion(targetMode: 'ai' | 'notes') {
+    if (chatFocus) {
+      setChatFocus(false);
+      if (targetMode === 'ai') {
+        actions.setPanel('ai', true);
+      } else {
+        actions.setPanel(notesTab, true);
+      }
+      return;
+    }
     if (panelOpen && companionMode === targetMode) {
       actions.setPanel(session.panel.mode, false);
       return;
@@ -367,11 +416,35 @@ export function App() {
   }
 
   const activeDocumentId = active.kind === 'document' ? active.id : undefined;
-  const canGoBack = Boolean(
-    session.layout &&
-      paneGroups(session.layout.root).find((p) => p.id === session.layout!.focusedPaneId)?.history
-        ?.length,
-  );
+  const focusedPane = session.layout
+    ? paneGroups(session.layout.root).find((p) => p.id === session.layout!.focusedPaneId)
+    : undefined;
+  const canGoBack = Boolean(focusedPane?.history?.length);
+  const totalOpenTabs = session.layout
+    ? paneGroups(session.layout.root).reduce((sum, pane) => sum + pane.tabs.length, 0)
+    : 0;
+  const canCloseCurrentView =
+    !chatFocus &&
+    Boolean(focusedPane?.activeTabId) &&
+    ['document', 'card', 'draft', 'board', 'sourcePreview'].includes(active.kind);
+
+  useEffect(() => {
+    if (!loaded || !research || chatFocus) return;
+    if (session.layout && totalOpenTabs === 0 && session.panel.open && session.panel.mode === 'ai') {
+      setChatFocus(true);
+      actions.setPanel('ai', false);
+    }
+  }, [loaded, research?.id, totalOpenTabs, session.panel.open, session.panel.mode, chatFocus]);
+
+  function closeCurrentView() {
+    if (!focusedPane?.activeTabId) return;
+    const willBeEmpty = totalOpenTabs <= 1;
+    actions.closePaneTab(focusedPane.id, focusedPane.activeTabId);
+    if (willBeEmpty && research && session.panel.open && session.panel.mode === 'ai') {
+      setChatFocus(true);
+      actions.setPanel('ai', false);
+    }
+  }
 
   const allRefs: ResourceRef[] = [
     ...Object.keys(data.documents).map((id) => ({ kind: 'document' as const, id })),
@@ -430,6 +503,7 @@ export function App() {
         <MinimalSidebar
           research={research}
           active={active}
+          chatFocus={chatFocus}
           narrow={narrow}
           saveStatus={saveStatus}
           onCollapse={() => {
@@ -448,7 +522,10 @@ export function App() {
           onOpenSettings={() => showDialog('settings')}
           onNavigateView={navigate}
           onOpenResource={(ref) => open(ref, 'main')}
+          onSelectConversation={handleSelectConversation}
+          onStartResourceDrag={handleStartResourceDrag}
           onOpenLibrary={() => {
+            setChatFocus(false);
             actions.openCollection('documents');
             if (narrow) closeNavigation();
           }}
@@ -532,6 +609,17 @@ export function App() {
               </button>
             )}
             <strong title={activeTitle}>{activeTitle}</strong>
+            {canCloseCurrentView && (
+              <button
+                type="button"
+                className="icon-button minimal-close-view-btn"
+                aria-label="关闭当前视图"
+                title="关闭当前文献/视图"
+                onClick={closeCurrentView}
+              >
+                <X size={14} />
+              </button>
+            )}
           </div>
 
           <div className="header-actions">
@@ -593,7 +681,7 @@ export function App() {
               </button>
               <button
                 type="button"
-                aria-pressed={panelOpen && companionMode === 'ai'}
+                aria-pressed={chatFocus || (panelOpen && companionMode === 'ai')}
                 onClick={() => toggleCompanion('ai')}
               >
                 <Sparkles size={14} />
@@ -613,9 +701,23 @@ export function App() {
         )}
 
         <main aria-label="主工作区" className="main-workspace">
-          <ErrorBoundary key={`${scopeKey(data.scope)}:${actions.getGeneration()}`}>
-            <WorkspaceSplit renderResource={resourceView} />
-          </ErrorBoundary>
+          {chatFocus && research ? (
+            <div className="main-chat-stage">
+              <CompanionAIConversation
+                researchId={research.id}
+                fullscreen
+                onOpenSettings={() => showDialog('settings')}
+                onToggleFullscreen={() => {
+                  setChatFocus(false);
+                  actions.setPanel('ai', true);
+                }}
+              />
+            </div>
+          ) : (
+            <ErrorBoundary key={`${scopeKey(data.scope)}:${actions.getGeneration()}`}>
+              <WorkspaceSplit renderResource={resourceView} />
+            </ErrorBoundary>
+          )}
         </main>
       </div>
 
@@ -637,6 +739,10 @@ export function App() {
         onSelectNotesTab={(tab) => actions.setPanel(tab, true)}
         onClose={() => actions.setPanel(session.panel.mode, false)}
         onOpenSettings={() => showDialog('settings')}
+        onExpandChat={() => {
+          setChatFocus(true);
+          actions.setPanel('ai', false);
+        }}
         renderResource={(ref, target) => resourceView(ref, target)}
       />
 
