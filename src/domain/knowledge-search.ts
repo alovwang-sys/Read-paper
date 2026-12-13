@@ -1,3 +1,4 @@
+import { draftForBoard, outputKey, outputTitle } from './output';
 import type { ResourceRef, WorkspaceData, WorkspaceScope } from './types';
 import { hasFullText } from './knowledge';
 
@@ -41,8 +42,8 @@ export function searchKnowledge(data: WorkspaceData, query: string, currentId?: 
   for (const card of Object.values(data.cards)) {
     add({ kind: 'card', id: card.id }, card.title, cards.has(card.id) ? currentId : undefined, [card.body]);
   }
-  for (const board of Object.values(data.boards)) add({ kind: 'board', id: board.id }, board.title, board.researchId, []);
-  for (const draft of Object.values(data.drafts)) add({ kind: 'draft', id: draft.id }, draft.title, draft.researchId, [draft.body]);
+  for (const board of Object.values(data.boards)) if (!draftForBoard(data, board.id)) add({ kind: 'board', id: board.id }, board.title, board.researchId, []);
+  for (const draft of Object.values(data.drafts)) add({ kind: 'draft', id: draft.id }, outputTitle(draft), draft.researchId, [draft.body]);
   if (needle) for (const item of Object.values(data.evidence)) {
     const doc = data.documents[item.documentId];
     if (item.contextOnly || item.dismissed || !hasFullText(doc) || !Number.isInteger(item.pageIndex) || item.pageIndex < 0 || item.pageIndex >= doc.pageCount) continue;
@@ -59,7 +60,7 @@ export function cardUses(data: WorkspaceData, researchId: string) {
   function record(cardId: string, ref: ResourceRef) {
     const refs = uses.get(cardId);
     if (!refs) uses.set(cardId, [ref]);
-    else if (!refs.some(item => item.kind === ref.kind && item.id === ref.id)) refs.push(ref);
+    else if (!refs.some(item => outputKey(data, item) === outputKey(data, ref))) refs.push(ref);
   }
   for (const draft of Object.values(data.drafts)) {
     if (draft.researchId !== researchId) continue;

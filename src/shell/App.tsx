@@ -350,7 +350,7 @@ export function App() {
         ) : ref.id === 'cards' ? (
           <CardsView researchId={research.id} />
         ) : (
-          <ResourceListView researchId={research.id} kind={ref.id === 'outputs' ? 'outputs' : ref.id === 'boards' ? 'board' : 'draft'} />
+          <ResourceListView researchId={research.id} />
         )
       ) : (
         <div className="empty-state">请先选择研究。</div>

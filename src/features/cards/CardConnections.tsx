@@ -1,4 +1,4 @@
-import { BookOpen, Network, NotebookPen } from 'lucide-react';
+import { BookOpen, NotebookPen } from 'lucide-react';
 import type { Card, ResourceRef } from '../../domain/types';
 import { resourceTitle, useWorkspace, validateEvidence } from '../../services/workspace';
 
@@ -26,7 +26,7 @@ export function CardConnections({ card, uses = [] }: { card: Card; uses?: Resour
     {!!uses.length && research && <div className="card-used-in">
       {uses.map(ref => <button key={ref.kind + ':' + ref.id} title={resourceTitle(data, ref)}
         onClick={() => actions.openResource(ref, { scope: data.scope, target: 'main' })}>
-        {ref.kind === 'draft' ? <NotebookPen size={12}/> : <Network size={12}/>}<span>{resourceTitle(data, ref)}</span>
+        <NotebookPen size={12}/><span>{resourceTitle(data, ref)}</span>
       </button>)}
     </div>}
   </div>;

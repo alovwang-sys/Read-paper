@@ -1,3 +1,4 @@
+import { draftForBoard, makeBlock, outputMate, outputTitle, syncOutputs } from '../domain/output';
 import { researchViewTitles } from '../domain/types';
 import { validateTextAnchor } from '../domain/reader-context';
 import { evidenceGroup, findEvidenceSelection, type EvidenceFragment } from '../domain/evidence';
@@ -99,6 +100,10 @@ function structure(layout?: WorkspaceLayout): string {
 function rememberLayoutUndo(key: string, before: WorkspaceLayout) { layoutUndo.set(key, before); emit(); }
 export function resourceTitle(data: WorkspaceData, ref: WorkspaceViewRef) {
   if (ref.kind === 'researchView') return researchViewTitles[ref.id];
+  if (ref.kind === 'draft' || ref.kind === 'board') {
+    const draft = ref.kind === 'draft' ? data.drafts[ref.id] : draftForBoard(data, ref.id);
+    if (draft) return outputTitle(draft);
+  }
   if (ref.kind === 'collection') return ref.id === 'cards' ? '资料库 · 卡片' : '资料库';
   if (ref.kind === 'sourcePreview') return Object.values(data.sessions).flatMap(s => s.layout ? paneGroups(s.layout.root).flatMap(p => p.tabs) : []).find(t => sameRef(t.ref, ref))?.preview?.candidate.title ?? '来源预览';
   const entities =
@@ -298,7 +303,7 @@ export const workspace = {
       });
     }
   },
-  updateData(change: (data: WorkspaceData) => void, options?: { nativeHistoryRef?: string; nativeRunRef?: string; boardChange?: BoardChangeInfo }) {
+  updateData(change: (data: WorkspaceData) => void, options?: { editedOnCanvas?: string; nativeHistoryRef?: string; nativeRunRef?: string; boardChange?: BoardChangeInfo }) {
     if (restoring) throw new Error('正在恢复资料，请稍后再编辑。');
     if (!state.loaded || state.loadError)
       throw new Error('数据尚未成功加载，请重试加载后编辑');
@@ -332,6 +337,7 @@ export const workspace = {
       if (request.status !== 'generating' && next && next.body !== request.body && !nativeRefresh && !nativeRecovery && !nativeHistoryRecovery)
         throw new Error('原始问答不可改写，请编辑独立卡片草稿。');
     }
+    syncOutputs(state.data, data, options?.editedOnCanvas);
     recordBoardChanges(state.data, data, options?.boardChange);
     revision++;
     let journalError: string | undefined;
@@ -647,6 +653,32 @@ export const workspace = {
       if (options.target === 'main') {
         session.sourcePreview = undefined;
         session.documentInfoId = undefined;
+        const mate = outputMate(data, ref);
+        if (mate) {
+          const draft = data.drafts[ref.kind === 'draft' ? ref.id : mate.id];
+          const canvas = draft.canvas!;
+          canvas.view = ref.kind === 'board' ? 'board' : 'draft';
+          if (ref.kind === 'board' && !canvas.blocks.length && !draft.body && !data.boards[ref.id].drawing &&
+              !Object.values(data.placements).some(item => item.boardId === ref.id)) {
+            canvas.blocks.push(makeBlock(0, 32));
+          }
+          session.recentItems = session.recentItems?.filter(item => !sameRef(item, mate));
+          if (!options.split) {
+            const layout = ensurePaneLayout(session);
+            const paneId = options.paneId ?? (options.viewId ? findPaneTab(layout, options.viewId)?.pane.id : undefined) ?? layout.focusedPaneId;
+            const pane = paneGroups(layout.root).find(p => p.id === paneId);
+            const existing = pane?.tabs.find(t => sameRef(t.ref, mate) && (!options.viewId || t.id === options.viewId));
+            if (existing && (options.viewId || !pane?.tabs.some(t => sameRef(t.ref, ref)))) {
+              existing.ref = { ...ref };
+              existing.anchor = options.anchor && { ...options.anchor };
+              if (ref.kind === 'draft' && existing.viewState?.[`draft:${ref.id}:preview`])
+                existing.viewState[`draft:${ref.id}:preview`] = false;
+              if (ref.kind === 'board' && draft.canvas!.blocks.length)
+                (existing.viewState ??= {})[`board:${ref.id}:canvas`] = 'organize';
+              if (session.pinnedIds.includes(mate.id) && !session.pinnedIds.includes(ref.id)) session.pinnedIds.push(ref.id);
+            }
+          }
+        }
         if (JSON.stringify(session.active) !== JSON.stringify(ref))
           session.history.push(session.active);
         session.active = ref;
@@ -769,12 +801,13 @@ export const workspace = {
       data.boards[boardId] = {
         id: boardId,
         researchId: id,
-        title: '证据与论证',
+        title: '未命名成果',
       };
       data.drafts[draftId] = {
         id: draftId,
         researchId: id,
-        title: '研究结论',
+        title: '',
+        canvas: { boardId, origin: 'draft', view: 'draft', blocks: [] },
         body: '',
         evidenceIds: [],
       };
@@ -889,7 +922,11 @@ export const workspace = {
     if (!name) throw new Error('白板名称不能为空。');
     if (name.length > 160) throw new Error('白板名称最多 160 个字符。');
     if (!board || !state.data.researches[board.researchId]) throw new Error('白板或所属研究不存在。');
-    workspace.updateData(data => { data.boards[boardId].title = name; });
+    workspace.updateData(data => {
+      data.boards[boardId].title = name;
+      const draft = draftForBoard(data, boardId);
+      if (draft) draft.title = name;
+    });
   },
   archiveConversation(conversationId: string, archived: boolean) {
     const conversation = state.data.conversations[conversationId];
@@ -949,7 +986,7 @@ export const workspace = {
       if (!data.researches[researchId]) throw new Error('研究不存在。');
       const number = researchResourceIds(data, researchId, kind).length + 1;
       if (kind === 'board') data.boards[id] = { id, researchId, title: `研究白板 ${number}` };
-      else data.drafts[id] = { id, researchId, title: `研究文稿 ${number}`, body: '', evidenceIds: [], cardRefs: [] };
+      else data.drafts[id] = { id, researchId, title: '', body: '', evidenceIds: [], cardRefs: [] };
     });
     return id;
   },
@@ -1185,6 +1222,9 @@ export const workspace = {
         y: 80 + Math.floor(count / 3) * 270,
         group: '',
       };
+      const blocks = draftForBoard(data, boardId)?.canvas?.blocks ?? [];
+      while (blocks.some(b => Math.abs(b.x - placement.x) < 280 && b.y < placement.y + 260 && b.y + 180 > placement.y))
+        placement.y += 270;
       data.placements[id] = placement;
       if (board.layout === 'tree') {
         const items = Object.values(data.placements).filter(p => p.boardId === boardId);

@@ -4,9 +4,9 @@ import { controlledSeed, installControlledServices, main, primaryId, readData, s
 import { openResearchNavigation, openResearchPage, switchResearch } from './knowledge-helpers';
 
 test.use({ storageState: { cookies: [], origins: [] } });
-const dialog = (page: Page) => page.getByRole('dialog', { name: '重命名白板', exact: true });
-const input = (page: Page) => dialog(page).getByRole('textbox', { name: '白板名称', exact: true });
-const titleButton = (page: Page, title = '证据与论证') => main(page).getByRole('button', { name: `重命名白板：${title}`, exact: true });
+const dialog = (page: Page) => page.getByRole('dialog', { name: '重命名成果', exact: true });
+const input = (page: Page) => dialog(page).getByRole('textbox', { name: '成果名称', exact: true });
+const titleButton = (page: Page, title = '证据与论证') => main(page).getByRole('button', { name: `重命名成果：${title}`, exact: true });
 async function start(page: Page) {
   page.setDefaultTimeout(10000);
   const seed = controlledSeed();
@@ -18,10 +18,7 @@ async function start(page: Page) {
   return fixture;
 }
 async function openBoards(page: Page) {
-  const sidebar = await openResearchNavigation(page);
-  const button = sidebar.getByRole('button', { name: '白板', exact: true });
-  if (!await button.isVisible()) await sidebar.getByText('浏览研究内容', { exact: true }).click();
-  await openResearchPage(page, '白板');
+  await openResearchPage(page, '研究成果');
 }
 async function screenshot(page: Page, name: string) {
   await mkdir('docs/verification/board-title-and-list/screenshots', { recursive: true });
@@ -50,7 +47,7 @@ test('白板名称支持取消、空名、中文组合输入与Enter，标题同
   await expect(main(page).getByRole('tab', { name: renamed, exact: true })).toBeVisible();
   const sidebar = await openResearchNavigation(page);
   await expect(sidebar.getByRole('button', { name: renamed, exact: true })).toBeVisible();
-  await expect(sidebar.getByRole('button', { name: `打开讨论：${renamed}`, exact: true })).toBeVisible();
+  await expect(sidebar.getByRole('button', { name: '研究成果', exact: true })).toBeVisible();
   const after = await readData(page);
   expect(after.boards['board-a']).toEqual({ ...before.boards['board-a'], title: renamed });
   expect(after.boards['board-b']).toEqual(before.boards['board-b']);
@@ -87,7 +84,7 @@ test('列表主体留白可打开白板，菜单独立，Enter/空格和拖拽�
   }
   await openBoards(page);
   await row.getByRole('button', { name: '条件与限制 的更多操作', exact: true }).click();
-  await expect(main(page).getByRole('heading', { name: '白板', exact: true })).toBeVisible();
+  await expect(main(page).getByRole('heading', { name: '研究成果', exact: true })).toBeVisible();
   await page.getByRole('menuitem', { name: '重命名', exact: true }).click();
   await input(page).fill('从列表改名的白板'); await input(page).press('Enter');
   await expect(dialog(page)).toHaveCount(0); await saved(page);
@@ -98,13 +95,13 @@ test('列表主体留白可打开白板，菜单独立，Enter/空格和拖拽�
   await page.mouse.move(dragBox.x + 25, dragBox.y + dragBox.height / 2); await page.mouse.down();
   await page.mouse.move(dragBox.x + 50, dragBox.y + dragBox.height / 2 + 10, { steps: 6 });
   await page.mouse.move(800, 25, { steps: 10 }); await page.mouse.up();
-  await expect(main(page).getByRole('heading', { name: '白板', exact: true })).toBeVisible();
+  await expect(main(page).getByRole('heading', { name: '研究成果', exact: true })).toBeVisible();
   const payload = await page.evaluateHandle(() => new DataTransfer());
   await renamedRow.dispatchEvent('dragstart', { dataTransfer: payload });
   expect(await payload.evaluate(transfer => transfer.types)).toContain('application/x-papertrail-resource');
   await renamedRow.dispatchEvent('dragend', { dataTransfer: payload });
   await renamedRow.getByRole('button', { name: '从列表改名的白板', exact: true }).dispatchEvent('click', { detail: 1 });
-  await expect(main(page).getByRole('heading', { name: '白板', exact: true })).toBeVisible();
+  await expect(main(page).getByRole('heading', { name: '研究成果', exact: true })).toBeVisible();
   await renamedRow.getByRole('button', { name: '从列表改名的白板', exact: true }).click();
   await expect(titleButton(page, '从列表改名的白板')).toBeVisible();
   expect(fixture.errors).toEqual([]); expect(fixture.unexpected).toEqual([]);

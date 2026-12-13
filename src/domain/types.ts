@@ -254,7 +254,9 @@ export type BoardChange = {
   restores?: string;
   createdCards?: Card[];
 };
+export type OutputBlock = { id: string; start: number; end: number; x: number; y: number; links?: string[] };
 export type Draft = {
+  canvas?: { boardId: string; origin: 'draft' | 'board'; view: 'draft' | 'board'; blocks: OutputBlock[] };
   id: string;
   researchId: string;
   title: string;

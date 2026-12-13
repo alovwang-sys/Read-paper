@@ -1,6 +1,7 @@
 import type { AIRequest, BoardContext, BoardSnapshot, Card, Session, WorkspaceData } from '../domain/types';
 import { archivedBoardCard, boardSnapshot, parseBoardPlan, previewBoardPlan, sameBoard, validateBoardContext, validateBoardSnapshot } from '../domain/board-history';
 import { linkCard, uid, validateEvidence, workspace } from './workspace';
+import { draftForBoard } from '../domain/output';
 import { remapCitationNumbers } from '../domain/citations';
 import { flushBoardDrawings, loadBoardDrawing } from './drawing-storage';
 import { collapseEmptyPanes, paneGroups, syncPaneSession } from './panes';
@@ -183,6 +184,7 @@ export async function undoBoardCreation(requestId: string): Promise<void> {
   if (!creation) throw new Error('没有可撤销的白板创建。');
   const prior = boardChanges(data, creation.boardId).find(change => change.restores === creation.id && !change.after);
   if (prior && !data.boards[creation.boardId] && data.boardRevisions?.[creation.boardId] === prior.revision) { await workspace.flushSave(); return; }
+  if (draftForBoard(data, creation.boardId)) throw new Error('这份成果已关联正文，撤销创建会丢失内容。请从版本历史恢复画布。');
   if (data.boardRevisions?.[creation.boardId] !== creation.revision || !sameBoard(boardSnapshot(data, creation.boardId), creation.after)) throw new Error('白板已发生后续修改，无法撤销创建；请从版本历史恢复或保留当前内容。');
   const removed = new Set<string>();
   let removedViews = new Set<string>();

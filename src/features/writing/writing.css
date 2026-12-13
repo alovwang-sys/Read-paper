@@ -10,39 +10,15 @@
   justify-content: space-between;
   gap: 10px;
 }
-.writing-toolbar {
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 12px 22px;
-  border-bottom: 1px solid var(--line, #e7e6e2);
-  background: white;
-}
-.writing-toolbar-label {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-right: auto;
-  font-size: 13px;
-}
 .writing-scroll {
   flex: 1;
   overflow: auto;
-  background: #fbfbf8;
+  background: white;
 }
 .writing-page {
   max-width: 790px;
   padding: 45px 48px 60px;
   margin: 0 auto;
-}
-.writing-eyebrow {
-  color: #758477;
-  font-size: 10px;
-  letter-spacing: 1.8px;
-  text-transform: uppercase;
-  line-height: 1.8;
-}
-.writing-eyebrow span {
-  padding: 0 7px;
 }
 .writing-title {
   width: 100%;
@@ -53,46 +29,16 @@
   letter-spacing: -0.8px;
   color: #26382c;
   outline: 0;
-  margin: 18px 0 24px;
+  margin: 0 0 22px;
   padding: 4px 0;
 }
 .writing-title:focus {
   box-shadow: 0 2px #a9c9af;
 }
-.writing-question {
-  display: flex;
-  gap: 12px;
-  color: #4b6653;
-  border-left: 3px solid #b7ccbb;
-  padding: 12px 16px;
-  background: #f1f5ef;
-  margin-bottom: 32px;
-  border-radius: 0 5px 5px 0;
-}
-.writing-question svg {
-  flex-shrink: 0;
-  margin-top: 3px;
-}
-.writing-question span {
-  font-size: 11px;
-  color: #778975;
-}
-.writing-question p {
-  margin: 4px 0 0;
-  line-height: 1.7;
-  font-size: 14px;
-}
-.writing-body-heading {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  font-size: 12px;
-  margin-bottom: 14px;
-}
 .writing-editor {
   width: 100%;
   resize: vertical;
-  min-height: 280px;
+  min-height: 310px;
   line-height: 1.95;
   font-size: 16px;
   color: #344239;
@@ -241,14 +187,11 @@
 
 .supplement-citations { padding: 18px; border: 1px solid var(--border); border-radius: 8px; margin: 20px 0; background: var(--surface); }
 .supplement-citations blockquote { margin: 12px 0; padding-left: 12px; border-left: 3px solid var(--border); }
-.writing-preview { min-height: 280px; padding: 12px 0; }
+.writing-preview { min-height: 310px; padding: 12px 0; }
 .citation-link { display: inline; padding: 0 2px; vertical-align: baseline; }
 .writing-editor[hidden] { display: none; }
 @container workspace-pane (max-width: 480px) {
   .workspace-pane-group .writing-page { padding: 24px 16px 40px; }
-  .workspace-pane-group .writing-toolbar { padding: 10px 12px; gap: 7px; }
-  .workspace-pane-group .writing-toolbar-label { flex-basis: 100%; }
-  .workspace-pane-group .writing-question { padding: 10px 12px; margin-bottom: 24px; }
   .workspace-pane-group .writing-title { margin-top: 12px; }
   .workspace-pane-group .writing-source { gap: 9px; }
 }

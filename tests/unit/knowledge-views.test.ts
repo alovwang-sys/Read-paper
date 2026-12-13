@@ -45,20 +45,18 @@ describe('研究工作台内容', () => {
     expect(nav).not.toContain('另一个项目的对话');
     expect(nav).not.toMatch(/研究总览|卡片与摘录/);
   });
-  it('成果页同时展示两类内容，也能打开旧版单类标签和空项目', () => {
+  it('成果列表只有一个新建入口，不再按格式分类', () => {
     data.boards['board-b'].title = '其他项目白板';
-    const render = (kind: 'outputs' | 'board' | 'draft') =>
-      renderToStaticMarkup(createElement(ResourceListView, { researchId, kind }));
-    const all = render('outputs');
-    expect(all).toContain('搜索研究成果');
+    const render = () => renderToStaticMarkup(createElement(ResourceListView, { researchId }));
+    const all = render();
+    expect(all).toContain('新建成果');
+    expect(all).not.toMatch(/新建白板|新建文稿|成果类型|搜索研究成果/);
     expect(all).toContain('检索增强的适用条件');
     expect(all).toContain('证据与论证');
     expect(all).not.toContain('其他项目白板');
-    expect(render('board')).not.toContain('检索增强的适用条件');
-    expect(render('draft')).not.toContain('证据与论证');
     data.boards = {};
     data.drafts = {};
-    expect(render('outputs')).toContain('用文稿记录结论');
+    expect(render()).toContain('新建一份成果');
   });
 
   it('主页展示问题、资料关系与文稿核查，无资料时引导导入', () => {
@@ -75,7 +73,11 @@ describe('研究工作台内容', () => {
     const session = data.sessions[researchId];
     session.active = { kind: 'draft', id: 'draft-a' };
     const prompts = () => renderToStaticMarkup(createElement(ResearchPrompts, { researchId }));
-    expect(prompts()).toContain('检查文稿的论证');
+    expect(prompts()).toContain('检查正文的论证');
+    session.active = { kind: 'board', id: 'board-a' };
+    expect(prompts()).not.toContain('检查正文的论证');
+    data.drafts['draft-a'].canvas = { boardId: 'board-a', blocks: [], view: 'board', origin: 'draft' };
+    expect(prompts()).toContain('检查正文的论证');
     session.active = { kind: 'document', id: 'paper-a' };
     conversation.sourceDocumentIds = ['paper-a'];
     expect(prompts()).toContain('只读这篇论文');

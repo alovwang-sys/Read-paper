@@ -111,7 +111,7 @@ export function validatePaneLayout(data: WorkspaceData, key: string) {
       if (tab.viewState !== undefined && (!object(tab.viewState) || Object.keys(tab.viewState).length > 100 || Object.entries(tab.viewState).some(([key, v]) => key.length > 100 || !['string', 'number', 'boolean'].includes(typeof v) || typeof v === 'number' && !Number.isFinite(v) || typeof v === 'string' && v.length > 10000))) return fail();
       if (tab.boardViewport !== undefined) {
         const v = tab.boardViewport;
-        if (ref.kind !== 'board' || !object(v) || ![v.x, v.y, v.scale].every(n => typeof n === 'number' && Number.isFinite(n)) || (v.scale as number) <= 0 || (v.scale as number) > 10) return fail();
+        if ((ref.kind !== 'board' && !(ref.kind === 'draft' && data.drafts[ref.id]?.canvas)) || !object(v) || ![v.x, v.y, v.scale].every(n => typeof n === 'number' && Number.isFinite(n)) || (v.scale as number) <= 0 || (v.scale as number) > 10) return fail();
       }
       if (!isResourceView(ref)) {
         if (tab.anchor !== undefined || tab.reading !== undefined || tab.documentInfo !== undefined || tab.boardViewport !== undefined) return fail();

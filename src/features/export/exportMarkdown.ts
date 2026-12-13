@@ -1,4 +1,5 @@
 import type { CardProvenance, Draft, Evidence, WorkspaceData } from '../../domain/types';
+import { outputTitle } from '../../domain/output';
 import { remapCitationNumbers } from '../../domain/citations';
 import { hasFullText } from '../../domain/knowledge';
 import { researchMaterialsMarkdown } from '../../domain/research';
@@ -98,7 +99,7 @@ export function exportMarkdown(data: WorkspaceData, draftId: string): string {
   const draft = data.drafts[draftId],
     research = data.researches[draft.researchId];
   const lines = [
-    `# ${draft.title.trim() || '研究结论'}`,
+    `# ${outputTitle(draft)}`,
     '',
     `研究：${research.title}`,
     '',

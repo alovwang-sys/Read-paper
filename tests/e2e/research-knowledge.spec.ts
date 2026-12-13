@@ -39,53 +39,71 @@ test('对话与新建入口跟随项目展开，不跨项目显示', async ({ pa
   await expect(history.getByRole('button', { name: '打开会话：阅读对话' })).toBeVisible();
 });
 
-test('成果搜索、切换项目和全屏对话均能回到原来的列表', async ({ page }) => {
-  const sidebar = await openResearchNavigation(page);
-  const create = sidebar.getByRole('button', { name: '新建研究成果' });
-  await create.click();
-  await expect(sidebar.getByRole('button', { name: '新建文稿' })).toBeVisible();
-  await sidebar.getByRole('button', { name: '研究成果', exact: true }).click();
-  await expect(create).toHaveAttribute('aria-expanded', 'false');
+test('一键新建，画布编辑、连线和移动后仍是同一份正文', async ({ page }) => {
   const center = main(page);
-  const filters = center.getByRole('group', { name: '成果类型' });
-  const search = center.getByLabel('搜索研究成果');
-  await expect(center.locator('.resource-list-row')).toHaveCount(3);
-  await capture(page, 'outputs');
-  await filters.getByRole('button', { name: '白板' }).click();
-  await expect(center.locator('.resource-list-row')).toHaveCount(2);
-  await search.fill('论证');
-  await expect(center.locator('.resource-list-row')).toHaveCount(1);
+  await openResearchPage(page, '收起研究成果列表');
+  await openResearchPage(page, '新建研究成果');
+  const body = center.getByLabel('结论正文');
+  await expect(body).toBeFocused();
+  await expect(page.getByRole('button', { name: /新建白板|新建文稿/ })).toHaveCount(0);
+  await center.getByLabel('结论标题').fill('实验结论');
+  await body.fill('假设\n\n初步判断');
+  await capture(page, 'output-writing');
+  await center.getByRole('button', { name: '切换到画布' }).click();
+  await center.getByLabel('正文第 2 段').fill('修订判断');
+  await center.getByRole('button', { name: '关联段落 1' }).click();
+  await center.getByRole('button', { name: '关联段落 2' }).click();
+  await expect(center.locator('.paragraph-links path')).toHaveCount(1);
+  const drag = center.getByRole('button', { name: '移动第 1 段' });
+  const pos = (await drag.boundingBox())!;
+  await page.mouse.move(pos.x + 10, pos.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(pos.x + 25, pos.y + 60, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(async () => (await drag.boundingBox())!.y).toBeGreaterThan(pos.y + 25);
+  await center.getByRole('button', { name: '添加正文段落' }).click();
+  await expect(center.getByLabel('正文第 3 段')).toBeFocused();
+  await center.getByLabel('正文第 3 段').fill('待补实验');
   await saved(page);
   await page.reload();
-  await expect(search).toHaveValue('论证');
-  await expect(filters.getByRole('button', { name: '白板' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(center.getByLabel('正文第 3 段')).toHaveValue('待补实验');
+  await expect(center.locator('.paragraph-links path')).toHaveCount(1);
+  expect((await drag.boundingBox())!.y).toBeGreaterThan(pos.y + 25);
+  await capture(page, 'output-canvas');
+  await center.getByRole('button', { name: '切换到正文' }).click();
+  await expect(body).toHaveValue('假设\n\n修订判断\n\n待补实验');
+  await expect(page.getByRole('tab', { name: '实验结论', exact: true })).toHaveCount(1);
+  await openResearchPage(page, '研究成果');
+  await expect(center.locator('.resource-list-row')).toHaveCount(4);
+  await expect(center.getByRole('group', { name: '成果类型' })).toHaveCount(0);
+  await capture(page, 'outputs');
   await switchResearch(page, 'research-b');
-  await expect(search).toHaveCount(0);
+  await expect(page.getByRole('tab', { name: '实验结论' })).toHaveCount(0);
   await switchResearch(page, 'research-a');
-  await expect(search).toHaveValue('论证');
-  await openResearchPage(page, '对话');
-  await center.getByRole('button', { name: '查看研究成果' }).click();
-  await expect(search).toHaveValue('论证');
-  await search.fill('没有这个标题');
-  await center.getByRole('button', { name: '清除筛选' }).click();
-  await expect(center.locator('.resource-list-row')).toHaveCount(3);
-  await openResearchPage(page, '检索增强，何时有效？');
-  await expect(center.getByLabel('核心研究问题')).toBeVisible();
+  await center.getByRole('button', { name: '实验结论', exact: true }).click();
+  await expect(body).toHaveValue('假设\n\n修订判断\n\n待补实验');
 });
 
-test('收起成果列表后仍可新建文稿和白板，预览保留当前项', async ({ page }) => {
-  const sidebar = await openResearchNavigation(page);
-  await openResearchPage(page, '收起研究成果列表');
-  for (const [action, title] of [['新建白板', '研究白板 3'], ['新建文稿', '研究文稿 2']]) {
-    await openResearchPage(page, '新建研究成果');
-    await sidebar.getByRole('button', { name: action, exact: true }).click();
-    await expect(sidebar.getByRole('button', { name: title, exact: true })).toHaveAttribute('aria-current', 'page');
-    await expect(page.getByRole('tab', { name: title, exact: true })).toHaveAttribute('aria-selected', 'true');
-  }
-  await main(page).getByLabel('结论正文').fill('保留未完成的研究结论');
-  await openResearchPage(page, '检索增强，何时有效？');
-  await openResearchPage(page, '研究文稿 2');
-  await expect(main(page).getByLabel('结论正文')).toHaveValue('保留未完成的研究结论');
+test('旧画布切换正文仅带入一次，原文可回查，其他成果不受影响', async ({ page }) => {
+  const center = main(page);
+  await openResearchPage(page, '证据与论证');
+  await center.getByRole('button', { name: '切换到正文' }).click();
+  const body = center.getByLabel('结论正文');
+  const original = await body.inputValue();
+  expect(original).toContain('[1]');
+  await expect(center.getByRole('button', { name: '查看原文', exact: true })).toHaveCount(3);
+  await center.getByRole('button', { name: '查看原文', exact: true }).first().click();
+  await expect(panel(page).getByLabel('PDF 页码')).toHaveValue('3');
+  await capture(page, 'output-citation');
+  await center.getByRole('button', { name: '切换到画布' }).click();
+  await expect(center.getByRole('button', { name: '查看卡片原文：相关性是检索收益的前提' })).toBeVisible();
+  await center.getByRole('button', { name: '切换到正文' }).click();
+  await expect(body).toHaveValue(original);
+  await expect(page.getByRole('tab', { name: '证据与论证', exact: true })).toHaveCount(1);
+  await openResearchPage(page, '检索增强的适用条件');
+  await expect(body).toHaveValue(/^检索增强的收益依赖证据相关性/);
+  await openResearchPage(page, '研究成果');
+  await expect(center.locator('.resource-list-row')).toHaveCount(3);
 });
 
 async function capture(page: Page, view: string) {
@@ -117,7 +135,7 @@ for (const [width, height] of [[1440, 900], [1280, 800], [1024, 800]]) {
     await capture(page, 'board-source');
     await openResearchPage(page, '检索增强的适用条件');
     await panel(page).getByRole('tab', { name: 'AI 伴读' }).click();
-    await panel(page).getByRole('button', { name: '检查文稿的论证' }).click();
+    await panel(page).getByRole('button', { name: '检查正文的论证' }).click();
     await expect(main(page).getByLabel('结论正文')).toBeVisible();
     await expect(panel(page).getByLabel('研究目标')).toHaveValue(/论据不足/);
     await expect(panel(page).getByRole('button', { name: '开始研究' })).toBeInViewport({ ratio: 1 });

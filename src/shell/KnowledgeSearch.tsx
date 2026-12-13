@@ -1,12 +1,12 @@
 import { useState } from 'react';
-import { BookOpen, ChevronRight, FileText, Home, Layers, Network, Quote, Search } from 'lucide-react';
+import { BookOpen, ChevronRight, FileText, Home, Layers, Quote, Search } from 'lucide-react';
 import { searchKnowledge } from '../domain/knowledge-search';
 import { scopeKey, useWorkspace } from '../services/workspace';
 import { ResourceOpenMenu } from '../features/library/ResourceOpenMenu';
 
 const kinds = {
   research: ['研究', Home], document: ['资料', BookOpen], card: ['卡片', Layers],
-  board: ['白板', Network], draft: ['文稿', FileText], excerpt: ['摘录', Quote],
+  board: ['成果', FileText], draft: ['成果', FileText], excerpt: ['摘录', Quote],
 } as const;
 
 export function KnowledgeSearch({ onOpened }: { onOpened: () => void }) {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import {
   BookOpen,
   ChevronDown,
@@ -6,7 +6,6 @@ import {
   Folder,
   FolderOpen,
   MessageSquare,
-  Network,
   NotebookPen,
   PanelLeftClose,
   Plus,
@@ -52,40 +51,6 @@ function ProjectGroup({ id, name, open, toggle, onOpen, action, selected, childr
     </div>
     {open && <div className="minimal-paper-list">{children}</div>}
   </section>;
-}
-
-function NewOutput({ onCreate }: { onCreate: (kind: 'draft' | 'board') => void }) {
-  const [open, setOpen] = useState(false);
-  const container = useRef<HTMLDivElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    // Closing on blur shifts the list before a pointer click can reach its row.
-    function dismiss(event: MouseEvent) {
-      if (!container.current?.contains(event.target as Node)) setOpen(false);
-    }
-    document.addEventListener('click', dismiss, true);
-    return () => document.removeEventListener('click', dismiss, true);
-  }, [open]);
-  function create(kind: 'draft' | 'board') {
-    setOpen(false);
-    onCreate(kind);
-  }
-  return <div ref={container} className="project-create" onKeyDown={event => {
-    if (open && event.key === 'Escape') {
-      event.preventDefault();
-      event.stopPropagation();
-      setOpen(false);
-      trigger.current?.focus();
-    }
-  }}>
-    <button ref={trigger} className="icon-button minimal-group-action" aria-label="新建研究成果" title="新建研究成果"
-      aria-expanded={open} onClick={event => { event.currentTarget.focus(); setOpen(!open); }}><Plus size={15}/></button>
-    {open && <div className="output-choices" role="group" aria-label="选择成果类型">
-      <button onClick={() => create('draft')}><NotebookPen size={14}/>新建文稿</button>
-      <button onClick={() => create('board')}><Network size={14}/>新建白板</button>
-    </div>}
-  </div>;
 }
 
 type Props = {
@@ -171,7 +136,7 @@ export function MinimalSidebar({
       onDragStart={event => { onStartResourceDrag(); startResourceDrag(event, ref, data.scope); }}
       onClick={() => onOpenResource(ref)}>
       {doc ? <span className={`minimal-status-dot ${statusTone(doc)}`} aria-hidden="true"/>
-        : ref.kind === 'draft' ? <NotebookPen className="output-icon" size={14}/> : <Network className="output-icon board" size={14}/>}
+        : <NotebookPen className="output-icon" size={14}/>}
       <span className="minimal-item-label">{title}</span>
       {doc && !hasFullText(doc) && <span className="minimal-item-tag">无全文</span>}
     </button>;
@@ -198,7 +163,7 @@ export function MinimalSidebar({
       <div className="minimal-quick-row">
         <button type="button" className="minimal-search-bar" onClick={onOpenSearch} aria-label="全局搜索">
           <Search size={14} />
-          <span>搜索文献与笔记…</span>
+          <span>搜索资料、笔记和成果…</span>
           {!narrow && <kbd>⌘K</kbd>}
         </button>
       </div>
@@ -280,12 +245,13 @@ export function MinimalSidebar({
                     <ProjectGroup name="研究成果" id="outputs" open={isOpen('outputs')} toggle={() => toggle('outputs')}
                       selected={!chatFocus && active.kind === 'researchView' && ['outputs', 'boards', 'drafts'].includes(active.id)}
                       onOpen={() => onNavigateView('outputs')}
-                      action={<NewOutput onCreate={kind => {
-                        reveal('outputs');
-                        onOpenResource({ kind, id: actions.createWritingResource(item.id, kind) });
-                      }}/>}>
+                      action={<button className="icon-button minimal-group-action" aria-label="新建研究成果" title="新建成果"
+                        onClick={() => {
+                          reveal('outputs');
+                          onOpenResource({ kind: 'draft', id: actions.createWritingResource(item.id, 'draft') });
+                        }}><Plus size={15}/></button>}>
                       {shownOutputs.map(resourceRow)}
-                      {!outputs.length && <button className="minimal-more-link" onClick={() => onNavigateView('outputs')}>创建文稿或白板</button>}
+
                       {outputs.length > 3 && <button className="minimal-more-link" onClick={() => onNavigateView('outputs')}>查看全部成果</button>}
                     </ProjectGroup>
                   </div>}

@@ -795,23 +795,6 @@
 .codex-sub-section .minimal-nav-item { min-width: 0; font-size: 12px; padding: 6px 8px; }
 .codex-sub-section .minimal-status-dot { margin-inline: 4px; }
 .codex-sub-section .minimal-more-link { margin-left: 20px; }
-.project-create { display: contents; }
-.project-create .minimal-group-action[aria-expanded=true] { color: var(--accent); background: var(--accent-soft); }
-.output-choices { display: flex; flex: 1 0 100%; gap: 4px; margin: 3px 0 5px; }
-.output-choices button {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  border-radius: 6px;
-  padding: 7px 1px;
-  background: white;
-  border: 1px solid var(--hairline);
-  font-size: 12px;
-  color: var(--ink-secondary);
-}
-.output-choices button:hover { border-color: var(--accent); color: var(--accent); }
 .companion-notes-actions { display: flex; align-items: center; gap: 6px; }
 .companion-notes-actions .text-button { display: flex; align-items: center; gap: 2px; font-size: 12px; color: var(--accent); }
 .companion-notes-toolbar { flex-wrap: wrap; }

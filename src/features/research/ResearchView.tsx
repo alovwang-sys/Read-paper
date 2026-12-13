@@ -1,4 +1,5 @@
-import { ArrowUpRight, BookOpen, ChevronRight, FileText, Layers, Network, NotebookPen, Quote, Sparkles, Target } from 'lucide-react';
+import { researchOutputs } from '../../domain/research-order';
+import { ArrowUpRight, BookOpen, ChevronRight, FileText, Layers, NotebookPen, Quote, Sparkles, Target } from 'lucide-react';
 import type { ResourceRef } from '../../domain/types';
 import { conclusionIssues, hasFullText, researchEvidence, type ConclusionIssue } from '../../domain/knowledge';
 import { resourceExists, resourceTitle, usePaneViewState, useWorkspace, validateEvidence } from '../../services/workspace';
@@ -7,7 +8,7 @@ import { openAddSource } from '../library/AddSourceDialog';
 import { ResourceOpenMenu, startResourceDrag } from '../library/ResourceOpenMenu';
 import './research.css';
 
-const icons = { document: BookOpen, card: Layers, draft: NotebookPen, board: Network, research: Target };
+const icons = { document: BookOpen, card: Layers, draft: NotebookPen, board: NotebookPen, research: Target };
 
 export function ResearchView({ researchId }: { researchId: string }) {
   const { data, actions } = useWorkspace();
@@ -25,8 +26,7 @@ export function ResearchView({ researchId }: { researchId: string }) {
     .filter(ref => ref.kind !== 'research' && resourceExists(data, ref)).slice(0, 3);
   const continuing: ResourceRef[] = recent.length ? recent : [
     ...documents.filter(doc => doc.readingStatus === 'reading').slice(0, 1).map(doc => ({ kind: 'document' as const, id: doc.id })),
-    ...drafts.slice(0, 1).map(d => ({ kind: 'draft' as const, id: d.id })),
-    ...Object.values(data.boards).filter(b => b.researchId === researchId).slice(0, 1).map(b => ({ kind: 'board' as const, id: b.id })),
+    ...researchOutputs(data, researchId).slice(0, 2),
   ];
   const activities = [
     ...cards.filter(c => c.evidenceUpdatedAt).map(c => ({ id: c.id, date: c.evidenceUpdatedAt!, text: `补依据 · ${c.title}`, ref: { kind: 'card' as const, id: c.id }, evidenceId: undefined })),
@@ -77,7 +77,7 @@ export function ResearchView({ researchId }: { researchId: string }) {
         const Icon = icons[ref.kind];
         const detail = ref.kind === 'document' ? hasFullText(data.documents[ref.id])
           ? `PDF 第 ${(session.readers[`main:${ref.id}`]?.pageIndex ?? 0) + 1} 页` : '文献信息'
-          : ref.kind === 'draft' ? '文稿' : ref.kind === 'card' ? '观点卡片' : '白板';
+          : ref.kind === 'card' ? '观点卡片' : '研究成果';
         return <article key={ref.kind + ref.id} draggable onDragStart={event => startResourceDrag(event, ref, scope)}>
           <button onClick={() => openItem(ref)} title={resourceTitle(data, ref)}>
             <small data-kind={ref.kind}><Icon size={15}/>{detail}</small><strong>{resourceTitle(data, ref)}</strong>
@@ -87,14 +87,14 @@ export function ResearchView({ researchId }: { researchId: string }) {
       })}</div>
     </section>}
     <section aria-label="结论站得住吗">
-      <div className="section-title"><h2>文稿核查</h2><button className="text-button" onClick={() => actions.openResearchView(researchId, 'outputs')}>全部成果 <ChevronRight size={13}/></button></div>
+      <div className="section-title"><h2>引用核查</h2><button className="text-button" onClick={() => actions.openResearchView(researchId, 'outputs')}>全部成果 <ChevronRight size={13}/></button></div>
       {issues.length ? <div className="conclusion-issues">{issues.map((issue, i) =>
         <article className="conclusion-issue" key={i}>
-          <div><strong>{issue.message}</strong><small>来自《{data.drafts[issue.draftId]?.title}》</small></div>
+          <div><strong>{issue.message}</strong><small>来自《{resourceTitle(data, { kind: 'draft', id: issue.draftId })}》</small></div>
           <button className="button" onClick={() => resolve(issue)}>
-            {issue.kind === 'no-evidence' && issue.cardId && data.cards[issue.cardId] ? '找依据' : issue.kind === 'needs-review' ? '去核对' : issue.kind === 'missing-citation' ? '补引用' : '打开文稿'}
+            {issue.kind === 'no-evidence' && issue.cardId && data.cards[issue.cardId] ? '找依据' : issue.kind === 'needs-review' ? '去核对' : issue.kind === 'missing-citation' ? '补引用' : '打开正文'}
           </button>
-        </article>)}</div> : <p className="muted">{hasWriting ? '暂未发现引用编号或关联卡片的问题。请对照原文核实结论。' : '在文稿中使用卡片后，这里会提示缺少依据或待核查的观点。'}</p>}
+        </article>)}</div> : <p className="muted">{hasWriting ? '暂未发现引用编号或关联卡片的问题。请对照原文核实结论。' : '在正文中使用卡片后，这里会提示缺少依据或待核查的观点。'}</p>}
     </section>
     {!!documents.length && <section aria-label="论文与观点">
       <div className="section-title"><h2>论文与观点</h2>

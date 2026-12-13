@@ -4,6 +4,7 @@ import { createSeed } from '../../src/data/seed';
 import { migrateWorkspace } from '../../src/data/migrations';
 import { ensurePaneLayout, paneGroups, syncPaneSession } from '../../src/services/panes';
 import { contentHash } from '../../src/data/storage';
+import { arrangeParagraphs } from '../../src/domain/output';
 import { hasFullText } from '../../src/domain/knowledge';
 import { captureBoardContext, recordBoardChanges } from '../../src/domain/board-history';
 import type { CardProvenance, ContextSnapshot, LiteratureCandidate, RegionSource, ResearchMaterial, WorkspaceData } from '../../src/domain/types';
@@ -75,6 +76,19 @@ function boardResearchFixture(data: WorkspaceData) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('完整工作区备份', () => {
+  it('成果正文、画布位置和连线一起恢复，保留关联的证据', async () => {
+    const { data, assets } = await fixture();
+    const draft = data.drafts['draft-a'];
+    draft.body += '\n\n第二个判断 [2]';
+    const blocks = arrangeParagraphs(draft.body, 100);
+    blocks[1].x = 710;
+    blocks[0].links = [blocks[1].id];
+    draft.canvas = { boardId: 'board-a', origin: 'draft', view: 'board', blocks };
+    const { data: restored } = await readWorkspaceBackup(await createWorkspaceBackup(data, assets));
+    expect(restored.drafts[draft.id]).toEqual(draft);
+    expect(restored.evidence[draft.evidenceIds[1]]).toEqual(data.evidence[draft.evidenceIds[1]]);
+  });
+
   it('恢复研究成果标签时保留当前项目及旧工作区', async () => {
     const { data, assets } = await fixture();
     const session = data.sessions['research-a'];

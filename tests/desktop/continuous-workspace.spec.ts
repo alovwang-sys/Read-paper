@@ -196,10 +196,10 @@ test('打包桌面：白板列表主体、名称与来源讨论折叠在正常�
     await expect(open).toBeVisible();
     const box = (await open.boundingBox())!;
     await open.click({ position: { x: box.width - 5, y: box.height - 5 } });
-    await main(page).getByRole('button', { name: `重命名白板：${seed.boards['board-a'].title}`, exact: true }).click();
-    const rename = page.getByRole('dialog', { name: '重命名白板', exact: true });
-    await rename.getByLabel('白板名称', { exact: true }).fill(title);
-    await rename.getByLabel('白板名称', { exact: true }).press('Enter');
+    await main(page).getByRole('button', { name: `重命名成果：${seed.boards['board-a'].title}`, exact: true }).click();
+    const rename = page.getByRole('dialog', { name: '重命名成果', exact: true });
+    await rename.getByLabel('成果名称', { exact: true }).fill(title);
+    await rename.getByLabel('成果名称', { exact: true }).press('Enter');
     await expect(rename).toHaveCount(0); await saved(page);
     await expect(main(page).getByRole('tab', { name: title, exact: true })).toBeVisible();
     await expect(sourceToggle()).toHaveAttribute('aria-label', `切换来源讨论：${title}`);
@@ -226,7 +226,7 @@ test('打包桌面：白板列表主体、名称与来源讨论折叠在正常�
     await expect(composer(page)).toHaveValue(draft);
     await expect(sourceToggle()).toHaveAttribute('aria-expanded', 'false');
     await main(page).getByRole('tab', { name: title, exact: true }).click();
-    await expect(main(page).getByRole('button', { name: `重命名白板：${title}`, exact: true })).toBeVisible();
+    await expect(main(page).getByRole('button', { name: `重命名成果：${title}`, exact: true })).toBeVisible();
     await expect(sourceToggle()).toHaveAttribute('aria-expanded', 'false');
     await saved(page); await page.screenshot({ path: `${evidence}/desktop-board-after-restart.png` });
     expect(controlled.researchCalls).toHaveLength(0); expect(controlled.localCalls).toHaveLength(0);

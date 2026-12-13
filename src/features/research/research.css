@@ -102,11 +102,6 @@
 
 .output-page .library-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .output-page .library-heading h1, .output-page .library-heading .primary { margin: 0; }
-.output-filters { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 18px; }
-.output-filters .search-input { flex: 1 1 155px; margin: 0; min-width: 0; }
-.output-filters .search-input input { min-width: 0; }
 .output-page .resource-list-open { gap: 12px; text-align: left; }
 .output-page .resource-list-open strong { min-width: 0; overflow-wrap: anywhere; line-height: 1.55; }
-.output-page .resource-list-open small { flex: none; margin-left: auto; color: var(--ink-muted); font-size: 12px; }
-.output-icon { flex: none; color: #755e9c; }
-.output-icon.board { color: #436f99; }
+.output-icon { flex: none; color: var(--accent); }

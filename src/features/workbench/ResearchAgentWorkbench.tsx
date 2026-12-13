@@ -1,3 +1,4 @@
+import { outputTitle } from '../../domain/output';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowUp, ArrowUpRight, BookOpen, ChevronDown, ChevronRight, ImagePlus, Plus, Search, Square, X } from 'lucide-react';
 import type { AIConnectionId, AIRequest, ContextSnapshot, Conversation } from '../../domain/types';
@@ -65,7 +66,7 @@ export function ResearchAgentTurn({ researchId, request, index, busy }: { resear
       {!!run?.literatureSearches?.length && <ResearchLiteratureGroup request={request} searches={run.literatureSearches}/>}
       {request.status !== 'generating' && !run?.literatureSearches?.some(search => search.candidates.length > 0) && <SourceRecommendations request={request}/>}
       {request.status === 'generating' && <p className="research-agent-progress" role="status"><span className="research-agent-pulse"/>{request.events?.at(-1)?.text || '正在连接 Agent…'}</p>}
-      {draft && <button className="research-agent-artifact-link" aria-label={`打开成果：${draft.title}`} onClick={() => actions.openResource({ kind: 'draft', id: draft.id }, { scope: { kind: 'research', researchId }, target: 'main' })}><BookOpen size={19}/><span><strong>{draft.title}</strong><small>{run?.suggestion ? '修改建议 · 原稿尚未覆盖' : '独立成果 · 可编辑与核查引用'}</small></span><ArrowUpRight size={16}/></button>}
+      {draft && <button className="research-agent-artifact-link" aria-label={`打开成果：${outputTitle(draft)}`} onClick={() => actions.openResource({ kind: 'draft', id: draft.id }, { scope: { kind: 'research', researchId }, target: 'main' })}><BookOpen size={19}/><span><strong>{outputTitle(draft)}</strong><small>{run?.suggestion ? '修改建议 · 原稿尚未覆盖' : '独立成果 · 可编辑与核查引用'}</small></span><ArrowUpRight size={16}/></button>}
       {run?.draftId && !draft && <p className="research-agent-error">这轮关联的成果已缺失，对话记录仍然保留。</p>}
       {run?.suggestion && <div className="research-agent-suggestion"><strong>修改建议 · 原稿尚未覆盖</strong><details><summary>对比修改</summary><div className="research-agent-diff"><section><small>原稿：{run.suggestion.baseTitle}</small><MarkdownContent text={run.suggestion.baseBody}/></section><section><small>建议：{run.suggestion.title}</small><MarkdownContent text={run.suggestion.body}/></section></div></details><div className="research-agent-turn-actions"><button onClick={() => act(() => applyResearchSuggestion(request.id))}>采用建议</button><button onClick={() => act(() => keepResearchDraft(request.id))}>保留我的</button></div></div>}
       {run?.previous && <button className="research-agent-undo" aria-label="撤销本次修改" onClick={() => act(() => undoResearchSuggestion(request.id))}>撤销本次 Agent 修改</button>}

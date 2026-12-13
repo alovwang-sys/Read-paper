@@ -1,3 +1,4 @@
+import { validateOutputs } from '../domain/output';
 import { validateReaderContext } from '../domain/reader-context';
 import { hasFullText } from '../domain/knowledge';
 import { ensurePaneLayout, validatePaneLayout, syncPaneSession } from '../services/panes';
@@ -78,6 +79,7 @@ export function migrateWorkspace(value: unknown): WorkspaceData {
   }
   for (const item of [...Object.values(data.cards), ...Object.values(data.drafts)])
     if (typeof item.body !== 'string' || !strings(item.evidenceIds)) throw new Error('正文或引用损坏，未覆盖现有数据。');
+  validateOutputs(data);
   for (const evidence of Object.values(data.evidence))
     if (typeof evidence.documentId !== 'string' || typeof evidence.quote !== 'string' || !Number.isInteger(evidence.pageIndex) || evidence.pageIndex < 0 || evidence.contextOnly !== undefined && typeof evidence.contextOnly !== 'boolean' || evidence.annotationHidden !== undefined && typeof evidence.annotationHidden !== 'boolean') throw new Error('证据数据损坏，未覆盖现有数据。');
   for (const session of Object.values(data.sessions))
