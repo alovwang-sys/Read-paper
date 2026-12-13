@@ -5,13 +5,11 @@ import {
   Check,
   Layers,
   Menu,
-  Plus,
   Sparkles,
   X,
 } from 'lucide-react';
 import type { ReaderTarget, ResearchViewId, ResourceRef } from '../domain/types';
 import {
-  getActiveConversation,
   resourceExists,
   resourceTitle,
   scopeKey,
@@ -26,7 +24,7 @@ import { SourcesView } from '../features/library/SourcesView';
 import { DocumentDetail } from '../features/library/DocumentDetail';
 import { KnowledgeSearch } from './KnowledgeSearch';
 import { SourcePreview } from '../features/library/SourcePreview';
-import { AddSourceDialog, openAddSource, SourceDropZone } from '../features/library/AddSourceDialog';
+import { AddSourceDialog, SourceDropZone } from '../features/library/AddSourceDialog';
 import { ResourceListView } from '../features/research/ResourceListView';
 import { CardsView } from '../features/cards/CardsView';
 import { ExcerptsView } from '../features/evidence/ExcerptsView';
@@ -39,7 +37,7 @@ import { WorkspaceSplit } from './WorkspaceSplit';
 import { paneGroups } from '../services/panes';
 import { DesktopWindowControls } from './DesktopWindowControls';
 import { MinimalSidebar } from './MinimalSidebar';
-import { CompanionAIConversation, CompanionPanel } from './CompanionPanel';
+import { CompanionAIConversation, CompanionChatBar, CompanionPanel } from './CompanionPanel';
 import { BackupControls } from '../features/settings/BackupControls';
 import { AISettingsForm } from '../features/settings/AISettingsForm';
 import './workbench-shell.css';
@@ -80,8 +78,7 @@ export function App() {
 
   const [narrow, setNarrow] = useState(window.innerWidth <= 1024);
   const [navigationOpen, setNavigationOpen] = useState(false);
-  const [chatFocus, setChatFocus] = useState(false);
-  const focusOrigin = useRef<string | undefined>(undefined);
+  const chatFocus = !!research && session.panel.mainChat === true && session.panel.mode === 'ai' && !session.panel.open;
   const [dialog, setDialog] = useState<'new' | 'search' | 'settings' | null>(null);
   const lastFocus = useRef<HTMLElement | null>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -100,10 +97,8 @@ export function App() {
   const companionMode: 'ai' | 'notes' = session.panel.mode === 'ai' ? 'ai' : 'notes';
   const notesTab: 'cards' | 'excerpts' =
     session.panel.mode === 'excerpts' ? 'excerpts' : 'cards';
-  const currentConversation = research ? getActiveConversation(data, research.id) : undefined;
-
-  const activeTitle = chatFocus
-    ? currentConversation?.title?.trim() || '研究对话'
+  const activeTitle = research && (active.kind === 'draft' || active.kind === 'board')
+    ? research.title.trim() || '未命名研究'
     : active.kind === 'sourcePreview'
       ? '资料预览'
       : active.kind === 'collection' ? '资料库' : resourceTitle(data, active);
@@ -194,7 +189,7 @@ export function App() {
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
-      if (document.querySelector('dialog[open]')) return;
+      if (document.querySelector('dialog[open], [popover]:popover-open')) return;
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
         showDialog('search');
@@ -245,34 +240,12 @@ export function App() {
     lastFocus.current?.focus();
   }
 
-  useEffect(() => {
-    setChatFocus(false);
-  }, [research?.id]);
-
-  useEffect(() => {
-    if (!chatFocus) { focusOrigin.current = undefined; return; }
-    const key = active.kind + ':' + active.id;
-    focusOrigin.current ??= key;
-    if (session.panel.open && session.panel.mode !== 'ai') {
-      setChatFocus(false);
-    } else if (focusOrigin.current !== key) {
-      setChatFocus(false);
-      actions.setPanel('ai', true);
-    }
-  }, [active.kind, active.id, chatFocus, session.panel.open, session.panel.mode]);
-
   function navigate(view: ResearchViewId, researchId = research?.id) {
-    if (chatFocus && researchId === research?.id) actions.setPanel('ai', true);
-    setChatFocus(false);
     if (researchId) actions.openResearchView(researchId, view);
     if (narrow) closeNavigation();
   }
 
   function open(ref: ResourceRef, target: 'main' | 'inspector' = 'main') {
-    if (target === 'main' && chatFocus) {
-      setChatFocus(false);
-      actions.setPanel('ai', true);
-    }
     actions.openResource(ref, { scope: data.scope, target });
     if (narrow && target === 'main') closeNavigation();
   }
@@ -291,38 +264,18 @@ export function App() {
     if (readingContent && !chatFocus) {
       actions.setPanel('ai', true);
     } else {
-      setChatFocus(true);
-      actions.setPanel('ai', false);
+      actions.showMainChat();
     }
     if (narrow) closeNavigation();
   }
 
   function handleStartResourceDrag() {
-    if (chatFocus) {
-      setChatFocus(false);
-      actions.setPanel('ai', true);
-    }
+    if (chatFocus) actions.setPanel('ai', true);
   }
 
-  function toggleCompanion(targetMode: 'ai' | 'notes') {
-    if (chatFocus) {
-      setChatFocus(false);
-      if (targetMode === 'ai') {
-        actions.setPanel('ai', true);
-      } else {
-        actions.setPanel(notesTab, true);
-      }
-      return;
-    }
-    if (panelOpen && companionMode === targetMode) {
-      actions.setPanel(session.panel.mode, false);
-      return;
-    }
-    if (targetMode === 'ai') {
-      actions.setPanel('ai', true);
-    } else {
-      actions.setPanel(notesTab, true);
-    }
+  function showSideChat() {
+    if (research && totalOpenTabs === 0) actions.openResearchView(research.id, 'home');
+    actions.setPanel('ai', true);
   }
 
   function viewContent(
@@ -419,9 +372,8 @@ export function App() {
 
   useEffect(() => {
     if (!loaded || !research || chatFocus) return;
-    if (session.layout && totalOpenTabs === 0 && session.panel.open && session.panel.mode === 'ai') {
-      setChatFocus(true);
-      actions.setPanel('ai', false);
+    if (session.layout && totalOpenTabs === 0 && session.panel.mode === 'ai') {
+      actions.showMainChat();
     }
   }, [loaded, research?.id, totalOpenTabs, session.panel.open, session.panel.mode, chatFocus]);
 
@@ -493,7 +445,6 @@ export function App() {
           onSelectConversation={handleSelectConversation}
           onStartResourceDrag={handleStartResourceDrag}
           onOpenLibrary={() => {
-            setChatFocus(false);
             actions.openCollection('documents');
             if (narrow) closeNavigation();
           }}
@@ -535,7 +486,7 @@ export function App() {
       </aside>
 
       <div className="main-column">
-        <header className="workspace-header">
+        <header className={`workspace-header${chatFocus ? ' is-chat' : ''}`}>
           <div className="breadcrumb">
             {(data.sidebarCollapsed || narrow) && (
               <button
@@ -556,23 +507,9 @@ export function App() {
                 <Menu size={17} />
               </button>
             )}
-            {(canGoBack || (chatFocus && totalOpenTabs > 0)) && (
-              <button
-                type="button"
-                className="icon-button"
-                aria-label={chatFocus ? '返回文献' : '返回上一页'}
-                title={chatFocus ? '返回文献' : '返回上一页'}
-                onClick={() => {
-                  if (chatFocus) {
-                    setChatFocus(false);
-                    actions.setPanel('ai', true);
-                  } else {
-                    actions.back('main');
-                  }
-                }}
-              >
-                <ArrowLeft size={16} />
-              </button>
+            {!chatFocus && canGoBack && (
+              <button type="button" className="icon-button" aria-label="返回上一页" title="返回上一页"
+                onClick={() => actions.back('main')}><ArrowLeft size={16}/></button>
             )}
             {!research && session.libraryResearchId && data.researches[session.libraryResearchId] && (
               <button
@@ -583,7 +520,9 @@ export function App() {
                 返回研究
               </button>
             )}
-            <strong title={activeTitle}>{activeTitle}</strong>
+            {chatFocus && research ? <CompanionChatBar researchId={research.id} fullscreen
+              onOpenSettings={() => showDialog('settings')} onToggleFullscreen={showSideChat}/>
+              : <strong title={activeTitle}>{activeTitle}</strong>}
           </div>
 
           <div className="header-actions">
@@ -613,21 +552,11 @@ export function App() {
                   {session.documentInfoId === active.id ? '阅读全文' : '文献信息'}
                 </button>
               )}
-            {research && active.kind !== 'document' && (
-              <button
-                type="button"
-                className="minimal-header-subtle-btn"
-                onClick={() => openAddSource({ scope: data.scope })}
-              >
-                <Plus size={14} />
-                <span>添加文献</span>
-              </button>
-            )}
             <span
               className="save-indicator"
               data-testid="save-status"
               data-status={saveStatus}
-              style={saveStatus === 'saved' ? { display: 'none' } : undefined}
+              style={saveStatus === 'saved' ? (chatFocus ? { visibility: 'hidden' } : { display: 'none' }) : undefined}
             >
               {saveStatus === 'saving'
                 ? '保存中…'
@@ -635,24 +564,22 @@ export function App() {
                   ? '保存失败'
                   : '未保存'}
             </span>
-            <div className="companion-toggle-pill" role="group" aria-label="伴读面板切换">
+            {!chatFocus && !panelOpen && <div className="companion-toggle-pill" role="group" aria-label="伴读面板切换">
               <button
                 type="button"
-                aria-pressed={panelOpen && companionMode === 'notes'}
-                onClick={() => toggleCompanion('notes')}
+                onClick={() => actions.setPanel(notesTab, true)}
               >
                 <Layers size={14} />
                 <span>笔记</span>
               </button>
               <button
                 type="button"
-                aria-pressed={chatFocus || (panelOpen && companionMode === 'ai')}
-                onClick={() => toggleCompanion('ai')}
+                onClick={() => actions.setPanel('ai', true)}
               >
                 <Sparkles size={14} />
                 <span>AI</span>
               </button>
-            </div>
+            </div>}
           </div>
         </header>
 
@@ -672,10 +599,7 @@ export function App() {
                 researchId={research.id}
                 fullscreen
                 onOpenSettings={() => showDialog('settings')}
-                onToggleFullscreen={() => {
-                  setChatFocus(false);
-                  actions.setPanel('ai', true);
-                }}
+                onToggleFullscreen={showSideChat}
               />
             </div>
           ) : (
@@ -705,10 +629,7 @@ export function App() {
         onSelectNotesTab={(tab) => actions.setPanel(tab, true)}
         onClose={() => actions.setPanel(session.panel.mode, false)}
         onOpenSettings={() => showDialog('settings')}
-        onExpandChat={() => {
-          setChatFocus(true);
-          actions.setPanel('ai', false);
-        }}
+        onExpandChat={actions.showMainChat}
         renderResource={(ref, target) => resourceView(ref, target)}
       />
 
@@ -752,7 +673,6 @@ export function App() {
             </div>
             {dialog === 'search' ? (
               <KnowledgeSearch onOpened={() => {
-                setChatFocus(false);
                 setNavigationOpen(false);
                 closeDialog();
               }}/>

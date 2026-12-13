@@ -1,4 +1,5 @@
 import type { AIConnectionId, AIRequest, Conversation, Draft, ResearchMaterial, ResourceRef, WorkspaceData } from '../domain/types';
+import { completedTurns } from '../domain/chat-branch';
 import { validateResearchMaterials } from '../domain/research';
 import type { ResearchAgentArtifact, ResearchAgentCapability, ResearchAgentEvent, ResearchAgentInput, ResearchAgentSource } from '../domain/research-agent';
 import { researchSourceIds, validateResearchLiteratureSearch } from '../domain/research-agent';
@@ -196,7 +197,7 @@ export function routeResearchDraft(researchId: string, target: 'new' | string) {
     else if (from.researchFocus && !to.drawingQuestion) to.researchFocus = from.researchFocus;
     from.input = ''; delete from.chatImages; delete from.drawingQuestion; delete from.researchFocus; delete from.carried;
     // A thread that only carried this draft would linger empty in the list; archive keeps it recoverable.
-    if (!from.requestIds.length) from.archived = true;
+    if (!from.requestIds.length && from.origin?.kind !== 'fork') from.archived = true;
   });
   workspace.selectConversation(researchId, id, { surface: 'workbench' });
   workspace.updateData(next => { next.sessions[researchId].panel.aiView = 'chat'; });
@@ -270,6 +271,37 @@ export function createResearchConversation(researchId: string, connectionId?: AI
     Object.assign(data.conversations[id], { connectionId: connectionId ?? current?.connectionId ?? 'codex', title: '新会话' });
   });
   openResearchConversation(researchId, id, options);
+  return id;
+}
+
+// Opening either conversation is local. Only an explicit Send submits the chosen context.
+export function branchResearchChat(researchId: string, requestId: string, selection?: string) {
+  const data = workspace.getState().data;
+  const parent = getActiveConversation(data, researchId);
+  const source = data.requests[requestId];
+  if (data.scope.kind !== 'research' || data.scope.researchId !== researchId || !parent ||
+      source?.conversationId !== parent.id || source.researchId !== researchId || !parent.requestIds.includes(requestId) ||
+      source.status !== 'done' || !source.researchRun || source.validationError || source.superseded || !isResearchConversation(data, parent))
+    throw new Error('请选择当前研究对话中已完成的回答。');
+  const quote = selection?.trim();
+  if (selection !== undefined && (!quote || quote.length > 20000)) throw new Error('请选择 1 至 20,000 字的回答内容。');
+  const history = quote ? [] : completedTurns(data, parent, requestId);
+  if (history.length > 4096 || history.reduce((sum, turn) => sum + turn.prompt.length + researchHistoryBody(turn).length, 0) > RESEARCH_HISTORY_CHAR_LIMIT)
+    throw new Error('历史过长，请选中需要的文字单独追问。');
+  const id = uid('conversation'), now = new Date().toISOString();
+  const title = (quote ? '追问 · ' + quote : '分支 · ' + source.prompt).replace(/\s+/g, ' ').slice(0, 48);
+  workspace.updateData(next => {
+    next.conversations[id] = {
+      id, researchId, title, createdAt: now, updatedAt: now, input: '', contextIds: [], requestIds: [],
+      historyRange: 'all', connectionId: parent.connectionId ?? 'model',
+      sourceDocumentIds: quote ? [] : [...(source.researchRun!.sourceDocumentIds ?? [])],
+      origin: quote ? { kind: 'aside', requestId } : { kind: 'fork', requestId, historyIds: history.map(item => item.id) },
+      ...(quote ? { carried: [{ id: 'discussion:' + requestId, kind: 'discussion', title: '选中的回答', text: quote,
+        version: source.createdAt, derivedFrom: { sourceIds: [], requestIds: [requestId] } }] } : {}),
+    };
+    next.sessions[researchId].activeConversationId = id;
+    next.sessions[researchId].panel.aiView = 'chat';
+  });
   return id;
 }
 
@@ -419,7 +451,7 @@ export async function submitResearchRun(researchId: string, prompt: string, retr
   const focusedEntity = selectedFocus?.ref.kind === 'draft' ? snapshot.drafts[selectedFocus.ref.id] : selectedFocus?.ref.kind === 'card' ? snapshot.cards[selectedFocus.ref.id] : undefined;
   const focus = selectedFocus && { ...selectedFocus, title: (focusedEntity?.title ?? selectedFocus.title).slice(0, 2000), body: (focusedEntity?.body ?? selectedFocus.body).slice(0, 12000) };
   const target = focus?.ref.kind === 'draft' ? structuredClone(snapshot.drafts[focus.ref.id]) : undefined;
-  const historyTurns = previous ? structuredClone(previous.history ?? []) : conversation.requestIds.map(key => snapshot.requests[key]).filter(item => item?.status === 'done' && item.researchRun && !item.validationError && !item.superseded).map(item => ({ requestId: item.id, prompt: item.prompt, body: researchHistoryBody(item), evidenceIds: [], context: [] }));
+  const historyTurns = previous ? structuredClone(previous.history ?? []) : completedTurns(snapshot, conversation).map(item => ({ requestId: item.id, prompt: item.prompt, body: researchHistoryBody(item), evidenceIds: [], context: [] }));
   const history = historyTurns.map(item => ({ prompt: item.prompt, body: item.body }));
   if (history.length > 4096) throw new Error('本会话超过 4,096 轮的传输上限，未删除历史或发送。请保留草稿后新建会话。');
   if (history.reduce((sum, turn) => sum + turn.prompt.length + turn.body.length, 0) > RESEARCH_HISTORY_CHAR_LIMIT) throw new Error('前序对话超过 80,000 字符，未截断或发送。请新建会话，并明确附上需要继续讨论的内容。');

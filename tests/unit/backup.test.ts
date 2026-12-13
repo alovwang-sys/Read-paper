@@ -76,6 +76,23 @@ function boardResearchFixture(data: WorkspaceData) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('完整工作区备份', () => {
+  it('归档原对话后备份，分支仍指向原回答，坏链接拒绝导入', async () => {
+    const { data, assets } = await fixture();
+    const parent = data.conversations['conversation-research-a'];
+    parent.archived = true;
+    parent.requestIds = ['answer'];
+    data.requests.answer = { id: 'answer', conversationId: parent.id, researchId: parent.researchId, prompt: '条件', body: '判断',
+      status: 'done', createdAt: '2026-12-12', evidenceIds: [], context: [], researchRun: { sourceDocumentIds: ['paper-a'] } };
+    data.conversations.child = { ...parent, id: 'child', archived: false, input: '保留草稿', requestIds: [],
+      origin: { kind: 'fork', requestId: 'answer', historyIds: ['answer'] } };
+    data.sessions[parent.researchId].activeConversationId = 'child';
+    const { data: restored } = await readWorkspaceBackup(await createWorkspaceBackup(data, assets));
+    expect(restored.conversations.child).toMatchObject({ input: '保留草稿', requestIds: [], origin: data.conversations.child.origin });
+    expect(restored.conversations[parent.id].archived).toBe(true);
+    delete restored.requests.answer;
+    expect(() => migrateWorkspace(restored)).toThrow(/对话来源/);
+  });
+
   it('成果正文、画布位置和连线一起恢复，保留关联的证据', async () => {
     const { data, assets } = await fixture();
     const draft = data.drafts['draft-a'];

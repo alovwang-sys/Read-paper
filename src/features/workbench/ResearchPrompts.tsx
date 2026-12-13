@@ -1,4 +1,4 @@
-import { ArrowUpRight, BookOpen, FileCheck2, ListTree, Scale, Sparkles } from 'lucide-react';
+import { ArrowUpRight, BookOpen, FileCheck2, ListTree, Scale } from 'lucide-react';
 import { draftForBoard } from '../../domain/output';
 import type { ResourceRef } from '../../domain/types';
 import { getActiveConversation, resourceTitle, useWorkspace } from '../../services/workspace';
@@ -33,7 +33,6 @@ export function ResearchPrompts({ researchId }: { researchId: string }) {
     choices.push({ title: '对比论文的结论', icon: Scale, prompt: '对比所选论文的实验条件、结论和局限。指出结论分歧可能来自哪里，并给出可核查的原文依据。' });
   if (choices.length < 2) choices.push({ title: '制定阅读计划', icon: BookOpen, prompt: '请根据我的研究目标提出阅读顺序和需要核实的问题。目标还不清楚时，先问我一个问题。' });
   return <div className="research-agent-welcome">
-    <Sparkles size={21}/>
     <h2>从哪里开始？</h2>
     <p>{conversation?.researchFocus?.title || (active.kind === 'document' || draft || active.kind === 'card' ? resourceTitle(data, active) : question || research.title)}</p>
     <div className="research-agent-examples" aria-label="研究目标示例">

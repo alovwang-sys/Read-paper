@@ -281,6 +281,7 @@ export type PanelState = {
   pinned: boolean;
   history: ResourceRef[];
   anchor?: ResourceAnchor;
+  mainChat?: boolean;
   aiView?: 'chat' | 'history' | 'draft' | 'source';
   aiMode?: 'live' | 'demo';
   aiDraftId?: string;
@@ -570,6 +571,7 @@ export type AIRequest = {
   };
 };
 export type Conversation = {
+  origin?: { kind: 'fork'; requestId: string; historyIds: string[] } | { kind: 'aside'; requestId: string };
   id: string;
   researchId: string;
   contextIds: string[];

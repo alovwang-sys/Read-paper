@@ -33,7 +33,7 @@ function ConversationTargetPicker({ researchId, excludeId, className, buttonLabe
 }
 
 /** Shows where the message will go; one choice moves the unsent draft to a new thread or another research conversation. */
-export function DraftRoute({ researchId, onError }: { researchId: string; onError: (message: string) => void }) {
+export function DraftRoute({ researchId, onError, compact }: { researchId: string; compact?: boolean; onError: (message: string) => void }) {
   const { data } = useWorkspace();
   const current = getActiveConversation(data, researchId);
   if (!current) return null;
@@ -41,7 +41,7 @@ export function DraftRoute({ researchId, onError }: { researchId: string; onErro
   return <ConversationTargetPicker className="research-draft-route" researchId={researchId} excludeId={current.id} buttonLabel={`将发到：${label}。改发到别处`} menuLabel="改发到"
     newLabel={current.anchor ? `新开讨论（${current.anchor.kind === 'card' ? '这张卡片' : '本白板'}）` : '新开会话'} sectionLabel="发到研究会话"
     onPick={target => { try { routeResearchDraft(researchId, target); onError(''); focusComposer(); return true; } catch (problem) { onError((problem as Error).message); return false; } }}>
-    <span>将发到</span><strong>{label}</strong><ChevronDown size={12} />
+    {compact ? <><ArrowRightLeft size={14}/>移动草稿</> : <><span>将发到</span><strong>{label}</strong></>}<ChevronDown size={12} />
   </ConversationTargetPicker>;
 }
 

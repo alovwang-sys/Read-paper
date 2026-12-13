@@ -20,6 +20,7 @@ import { createResearchConversation, researchConversationLists } from '../servic
 import { openAddSource } from '../features/library/AddSourceDialog';
 import { startResourceDrag } from '../features/library/ResourceOpenMenu';
 import { ResearchDirectory } from '../features/research/ResearchDirectory';
+import { ChatActions } from './ChatActions';
 import { ProjectFileStatus } from '../features/research/ProjectFileStatus';
 
 type SubSection = 'conversations' | 'sources' | 'outputs';
@@ -100,10 +101,12 @@ export function MinimalSidebar({
   const [collapsedProject, setCollapsedProject] = useState<string>();
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
 
-  const chats = research ? researchConversationLists(data, research.id).main : [];
+  const chats = research ? researchConversationLists(data, research.id).main.filter(chat => chat.origin?.kind !== 'aside') : [];
   const activeChatId = research && getActiveConversation(data, research.id)?.id;
-  const currentChat = chats.find(chat => chat.id === activeChatId) ?? chats[0];
-  const chatVisible = !!currentChat && (chatFocus || (session.panel.open && session.panel.mode === 'ai')) && activeChatId === currentChat.id;
+  const origin = activeChatId && data.conversations[activeChatId]?.origin;
+  const selectedId = origin && origin.kind === 'aside' ? data.requests[origin.requestId]?.conversationId : activeChatId;
+  const currentChat = chats.find(chat => chat.id === selectedId) ?? chats[0];
+  const chatVisible = !!currentChat && (chatFocus || (session.panel.open && session.panel.mode === 'ai')) && selectedId === currentChat.id;
   const documents = research?.documentIds.map(id => data.documents[id]).filter(Boolean) ?? [];
   const outputs = research ? researchOutputs(data, research.id) : [];
   const shownChats = research && showAll[research.id] ? chats : preview(chats, 4, currentChat);
@@ -163,7 +166,7 @@ export function MinimalSidebar({
       <div className="minimal-quick-row">
         <button type="button" className="minimal-search-bar" onClick={onOpenSearch} aria-label="全局搜索">
           <Search size={14} />
-          <span>搜索资料、笔记和成果…</span>
+          <span>搜索…</span>
           {!narrow && <kbd>⌘K</kbd>}
         </button>
       </div>
@@ -212,20 +215,19 @@ export function MinimalSidebar({
                       toggle={() => toggle('conversations')} selected={chatVisible}
                       onOpen={() => {
                         reveal('conversations');
-                        if (currentChat) onSelectConversation(item.id, currentChat.id);
+                        if (currentChat) onSelectConversation(item.id, currentChat.id); else createConversation();
                       }}
                       action={<button className="icon-button minimal-group-action" aria-label="新建对话" title="新建对话"
                         onClick={createConversation}><Plus size={15}/></button>}>
                       {shownChats.map(chat => {
                         const selected = chatVisible && currentChat?.id === chat.id;
                         const label = chat.title?.trim() || '新对话';
-                        return <button key={chat.id} className={`minimal-nav-item ${selected ? 'active' : ''}`}
+                        return <div className="project-chat-row" key={chat.id}><button className={`minimal-nav-item ${selected ? 'active' : ''}`}
                           title={label} aria-label={`打开会话：${label}`} aria-current={selected ? 'true' : undefined}
                           onClick={() => onSelectConversation(item.id, chat.id)}>
                           <MessageSquare size={13}/><span className="minimal-item-label">{label}</span>
-                        </button>;
+                        </button><ChatActions conversation={chat}/></div>;
                       })}
-                      {!chats.length && <button className="minimal-more-link" onClick={createConversation}>开始第一段对话</button>}
                       {chats.length > 4 && <button className="minimal-more-link" aria-expanded={!!showAll[item.id]}
                         onClick={() => setShowAll(prev => ({ ...prev, [item.id]: !prev[item.id] }))}>
                         {showAll[item.id] ? '收起较早对话' : '查看全部对话'}
@@ -238,7 +240,6 @@ export function MinimalSidebar({
                       action={<button className="icon-button minimal-group-action" aria-label="添加资料" title="添加资料"
                         onClick={() => { reveal('sources'); openAddSource({ scope: data.scope }); }}><Plus size={15}/></button>}>
                       {shownDocuments.map(doc => resourceRow({ kind: 'document', id: doc.id }))}
-                      {!documents.length && <button className="minimal-more-link" onClick={() => openAddSource({ scope: data.scope })}>导入第一篇论文</button>}
                       {documents.length > 3 && <button className="minimal-more-link" onClick={() => onNavigateView('sources')}>查看全部资料</button>}
                     </ProjectGroup>
 

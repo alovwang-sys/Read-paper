@@ -39,6 +39,70 @@ test('对话与新建入口跟随项目展开，不跨项目显示', async ({ pa
   await expect(history.getByRole('button', { name: '打开会话：阅读对话' })).toBeVisible();
 });
 
+test('对话管理集中到一个菜单，归档恢复后仍能在侧栏继续原草稿', async ({ page }) => {
+  await openResearchPage(page, '打开会话：阅读对话');
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  await expect(page.locator('.companion-ai-subbar')).toHaveCount(1);
+  await expect(button('删除会话：阅读对话')).toHaveCount(0);
+  await page.getByLabel('研究目标').fill('保留这一问');
+  await button('对话更多操作').click();
+  await expect(button('归档')).toBeVisible();
+  await page.screenshot({ path: 'test-results/knowledge/chat-actions.png', animations: 'disabled' });
+  await page.keyboard.press('Escape');
+  await expect(button('归档')).toHaveCount(0);
+  await button('对话更多操作').click();
+  await button('归档').click();
+  await expect(button('打开会话：阅读对话')).toHaveCount(0);
+  await button('选择会话').click();
+  await button('已归档').click();
+  await button('恢复会话：阅读对话').click();
+  await saved(page);
+  await page.reload();
+  await expect(page.getByLabel('研究目标')).toHaveValue('保留这一问');
+  await button('切回右侧伴读').click();
+  await expect(panel(page).getByLabel('研究目标')).toHaveValue('保留这一问');
+  await capture(page, 'chat-side');
+  await saved(page);
+  await page.reload();
+  await expect(panel(page).getByLabel('研究目标')).toHaveValue('保留这一问');
+});
+
+test('仅选段时提供单独追问，另开对话保留截至所选回答的历史', async ({ page }) => {
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  let calls = 0;
+  await page.route('**/api/ai/research/run', route => {
+    calls++;
+    const events = [{ type: 'delta', text: '先检查检索召回率。' }, { type: 'done', model: 'test', readPages: [] }];
+    return route.fulfill({ contentType: 'application/x-ndjson', body: events.map(event => JSON.stringify(event)).join('\n') + '\n' });
+  });
+  await openResearchPage(page, '新建对话');
+  await button('选择对话资料').click();
+  await button('清空').click();
+  await button('确认范围').click();
+  const input = page.getByLabel('研究目标');
+  await input.fill('先看哪个指标？');
+  await input.press('Enter');
+  const answer = page.locator('.research-agent-assistant-message .ai-markdown p').first();
+  await expect(answer).toHaveText('先检查检索召回率。');
+  await expect(button('从这里另开对话')).toBeAttached();
+  await input.fill('原问题草稿');
+  await expect(button('单独追问')).toHaveCount(0);
+  await answer.evaluate(node => window.getSelection()?.selectAllChildren(node));
+  await button('单独追问').click();
+  await expect(page.getByLabel('原回答')).toBeVisible();
+  await expect(page.locator('.chat-selected-quote')).toHaveText('先检查检索召回率。');
+  await expect(input).toHaveValue('');
+  await expect(button('选择对话资料')).toContainText('不附资料');
+  await page.screenshot({ path: 'test-results/knowledge/chat-aside.png', animations: 'disabled' });
+  await button('返回原对话').click();
+  await expect(input).toHaveValue('原问题草稿');
+  await answer.hover();
+  await button('从这里另开对话').click();
+  await expect(page.getByText('已带入 1 轮对话')).toBeVisible();
+  await expect(input).toHaveValue('');
+  expect(calls).toBe(1);
+});
+
 test('一键新建，画布编辑、连线和移动后仍是同一份正文', async ({ page }) => {
   const center = main(page);
   await openResearchPage(page, '收起研究成果列表');

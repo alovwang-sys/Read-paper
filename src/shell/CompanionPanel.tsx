@@ -4,7 +4,8 @@ import {
   ArrowUpRight,
   BookOpen,
   ChevronDown,
-  KeyRound,
+  Archive,
+  RotateCcw,
   Layers,
   Maximize2,
   MessageSquare,
@@ -18,15 +19,15 @@ import type { ReaderTarget, Research, WorkspaceViewRef } from '../domain/types';
 import { getActiveConversation, resourceTitle, scopeKey, useWorkspace } from '../services/workspace';
 import {
   createResearchConversation,
+  discussionAnchor,
   isResearchConversation,
   researchConversationLists,
 } from '../services/research-agent';
+import { MarkdownContent } from '../features/ai/MarkdownContent';
 import { AIPanel } from '../features/ai/AIPanel';
-import {
-  DeleteConversationButton,
-  DeletedConversations,
-  RenameConversationButton,
-} from '../features/ai/ConversationManagement';
+import { DeletedConversations } from '../features/ai/ConversationManagement';
+import { ChatActions } from './ChatActions';
+import { DraftRoute } from '../features/workbench/DraftRoute';
 import { ResearchAgentDock, ResearchAgentHome } from '../features/workbench/ResearchAgentWorkbench';
 import { CardConnections } from '../features/cards/CardConnections';
 import { cardUses } from '../domain/knowledge-search';
@@ -52,7 +53,7 @@ type Props = {
   renderResource: (ref: WorkspaceViewRef, target: ReaderTarget) => ReactNode;
 };
 
-export function CompanionAIConversation({
+export function CompanionChatBar({
   researchId,
   onOpenSettings,
   fullscreen = false,
@@ -66,17 +67,13 @@ export function CompanionAIConversation({
   const { data, actions } = useWorkspace();
   const current = getActiveConversation(data, researchId);
   const [picker, setPicker] = useState(false);
+  const [archived, setArchived] = useState(false);
   const [query, setQuery] = useState('');
   const wrap = useRef<HTMLDivElement>(null);
-  const aiView = data.sessions[researchId]?.panel.aiView;
-  const researchChat = aiView !== 'draft' && aiView !== 'source' && (
-    !current ||
-    (isResearchConversation(data, current) &&
-      ['codex', 'model', 'opencode'].includes(current.connectionId ?? 'model')));
-
   useEffect(() => {
     setPicker(false);
     setQuery('');
+    setArchived(false);
   }, [current?.id, researchId]);
 
   useEffect(() => {
@@ -103,7 +100,7 @@ export function CompanionAIConversation({
   }
 
   function create() {
-    createResearchConversation(researchId, 'model', { navigate: false });
+    createResearchConversation(researchId, current && isResearchConversation(data, current) ? current.connectionId : 'model', { navigate: false });
     actions.updateData((next) => {
       next.sessions[researchId].panel.aiView = 'chat';
     });
@@ -112,16 +109,34 @@ export function CompanionAIConversation({
 
   const { main: conversations, discussions } = researchConversationLists(data, researchId, query);
 
+  const canMoveDraft = current && isResearchConversation(data, current) && !discussionAnchor(current) && !current.drawingQuestion &&
+    (current.input?.trim() || !!current.chatImages?.length) && (!current.carried?.length || current.origin?.kind === 'aside');
+  const archives = Object.values(data.conversations)
+    .filter(item => item.researchId === researchId && item.archived && !item.deletedAt)
+    .sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''));
+  const matches = archives.filter(item => item.title?.toLowerCase().includes(query.trim().toLowerCase()));
+  function restore(id: string) {
+    try {
+      actions.archiveConversation(id, false);
+      select(id);
+      actions.notice('已恢复对话，原来的记录和草稿都保留了。');
+    } catch (problem) { actions.notice((problem as Error).message); }
+  }
   return (
-    <div className={`companion-ai-wrap ${fullscreen ? 'is-fullscreen' : ''}`} ref={wrap}>
-      <div className="companion-ai-subbar">
+    <div ref={wrap} className={`companion-ai-subbar${fullscreen ? ' is-main-chat' : ''}`}
+      onKeyDown={event => {
+        if (event.key === 'Escape' && picker) {
+          event.stopPropagation(); event.preventDefault(); setPicker(false);
+          wrap.current?.querySelector<HTMLButtonElement>('[data-conversation-picker]')?.focus();
+        }
+      }}>
         <button
           type="button"
           className="companion-conv-picker-btn"
           data-conversation-picker
           aria-label="选择会话"
           aria-expanded={picker}
-          onClick={() => setPicker(!picker)}
+          onClick={() => { setArchived(false); setQuery(''); setPicker(!picker); }}
         >
           <MessageSquare size={14} />
           <span>{current?.title?.trim() || '新对话'}</span>
@@ -133,37 +148,14 @@ export function CompanionAIConversation({
               type="button"
               className="companion-expand-btn"
               aria-label={fullscreen ? '切回右侧伴读' : '只看对话'}
-              title={fullscreen ? '切回右侧伴读' : '隐藏中间文献，只看对话'}
+              title={fullscreen ? '在右侧继续这段对话' : '只看对话'}
               onClick={onToggleFullscreen}
             >
               {fullscreen ? <PanelRight size={13} /> : <Maximize2 size={13} />}
-              <span>{fullscreen ? '侧边伴读' : '只看对话'}</span>
+              {fullscreen && <span>在右侧打开</span>}
             </button>
           )}
-          <button
-            type="button"
-            className="icon-button"
-            aria-label="配置 API Key"
-            title="配置模型与 API Key"
-            onClick={onOpenSettings}
-          >
-            <KeyRound size={14} />
-          </button>
-          <button
-            type="button"
-            className="icon-button"
-            aria-label="新建对话"
-            title="新建对话"
-            onClick={create}
-          >
-            <Plus size={15} />
-          </button>
-          {current && (
-            <>
-              <RenameConversationButton conversationId={current.id} />
-              <DeleteConversationButton conversationId={current.id} />
-            </>
-          )}
+          {current && <ChatActions key={current.id} conversation={current} onOpenSettings={onOpenSettings}/>}
         </div>
         {picker && (
           <div className="conversation-host-picker" role="dialog" aria-label="选择会话">
@@ -177,10 +169,19 @@ export function CompanionAIConversation({
                 placeholder="搜索历史对话…"
               />
             </label>
+            {archived ? <>
+              <button type="button" className="conversation-new" onClick={() => { setArchived(false); setQuery(''); }}><ArrowLeft size={14}/>返回对话</button>
+              {matches.map(item => <button key={item.id} className="conversation-picker-row archive-row"
+                aria-label={'恢复会话：' + item.title} onClick={() => restore(item.id)}>
+                <span>{item.title}</span><RotateCcw size={13}/>恢复
+              </button>)}
+              {!matches.length && <p className="conversation-empty">没有匹配的归档对话</p>}
+            </> : <>
             <button type="button" className="conversation-new" onClick={create}>
               <Plus size={15} />
               开始新对话
             </button>
+            {canMoveDraft && <DraftRoute researchId={researchId} compact onError={message => { if (message) actions.notice(message); }}/>}
             <div>
               {conversations.map((item) => (
                 <button
@@ -209,20 +210,54 @@ export function CompanionAIConversation({
                 )),
               )}
               {!conversations.length && !discussions.length && (
-                <p className="conversation-empty">还没有历史对话</p>
+                <p className="conversation-empty">{query.trim() ? '没有匹配的对话' : '还没有历史对话'}</p>
               )}
             </div>
-            <div className="conversation-picker-management">
-              <DeletedConversations researchId={researchId} />
-            </div>
+            {(archives.length > 0 || Object.values(data.conversations).some(item => item.researchId === researchId && item.deletedAt)) &&
+              <div className="conversation-picker-management">
+                {!!archives.length && <button type="button" className="deleted-conversations-trigger"
+                  onClick={() => { setQuery(''); setArchived(true); }}><Archive size={14}/>已归档</button>}
+                {Object.values(data.conversations).some(item => item.researchId === researchId && item.deletedAt) && <DeletedConversations researchId={researchId} />}
+              </div>}
+            </>}
           </div>
         )}
       </div>
+  );
+}
+
+export function CompanionAIConversation({
+  researchId,
+  onOpenSettings,
+  fullscreen = false,
+  onToggleFullscreen,
+}: {
+  researchId: string;
+  onOpenSettings: () => void;
+  fullscreen?: boolean;
+  onToggleFullscreen?: () => void;
+}) {
+  const { data } = useWorkspace();
+  const current = getActiveConversation(data, researchId);
+  const aiView = data.sessions[researchId]?.panel.aiView;
+  const researchChat = aiView !== 'draft' && aiView !== 'source' && (
+    !current ||
+    (isResearchConversation(data, current) &&
+      ['codex', 'model', 'opencode'].includes(current.connectionId ?? 'model')));
+
+  const parentTurn = current?.origin?.kind === 'aside' ? data.requests[current.origin.requestId] : undefined;
+  return (
+    <div className={`companion-ai-wrap ${fullscreen ? 'is-fullscreen' : ''}`}>
+      {!fullscreen && <CompanionChatBar researchId={researchId} onOpenSettings={onOpenSettings} onToggleFullscreen={onToggleFullscreen}/>}
+      {fullscreen && researchChat && parentTurn && !data.conversations[parentTurn.conversationId]?.deletedAt && <aside className="aside-original" aria-label="原回答">
+        <h3>{parentTurn.prompt}</h3>
+        <MarkdownContent text={parentTurn.result?.body || parentTurn.body}/>
+      </aside>}
       <div className="conversation-host-body companion-ai-body">
         {researchChat ? (
           <>
-            <ResearchAgentHome researchId={researchId} onExitFullscreen={fullscreen ? onToggleFullscreen : undefined} />
-            <ResearchAgentDock researchId={researchId} />
+            <ResearchAgentHome researchId={researchId} />
+            <ResearchAgentDock researchId={researchId} compact />
           </>
         ) : (
           <AIPanel />

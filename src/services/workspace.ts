@@ -75,6 +75,10 @@ function activateTab(session: Session, pane: import('../domain/types').PaneGroup
 }
 function openPaneView(session: Session, ref: WorkspaceViewRef, options: { anchor?: ResourceAnchor; paneId?: string; split?: PaneSide; viewId?: string; preview?: WorkspaceTab['preview']; reading?: ReadingPosition } = {}) {
   const layout = ensurePaneLayout(session);
+  if (session.panel.mainChat) {
+    delete session.panel.mainChat;
+    if (session.panel.mode === 'ai') session.panel.open = true;
+  }
   const pane = paneGroups(layout.root).find(pane => pane.id === (options.paneId ?? (options.viewId ? findPaneTab(layout, options.viewId)?.pane.id : undefined) ?? layout.focusedPaneId));
   if (!pane) throw new Error('原窗格已关闭，请重新打开。');
   const anchor = options.anchor;
@@ -181,11 +185,19 @@ function validRegion(region?: RegionSource) {
     x >= 0 && y >= 0 && width > 0 && height > 0 && x + width <= 1.00001 && y + height <= 1.00001 &&
     region.width > 0 && region.height > 0 && region.rotation % 90 === 0;
 }
+function fallbackConversation(data: WorkspaceData, researchId: string, parentId?: string) {
+  const parent = parentId && data.conversations[parentId];
+  if (parent && parent.researchId === researchId && !parent.archived && !parent.deletedAt) return parent;
+  return Object.values(data.conversations)
+    .filter(c => c.researchId === researchId && !c.archived && !c.deletedAt && c.origin?.kind !== 'aside' &&
+      (!c.inlineSource || c.inlineSource.promoted) && (!c.anchor || c.promoted))
+    .sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))[0];
+}
 export function getActiveConversation(data: WorkspaceData, researchId: string): Conversation | undefined {
   const id = data.sessions[researchId]?.activeConversationId;
   const active = id ? data.conversations[id] : undefined;
   return active && !active.archived && !active.deletedAt && active.researchId === researchId ? active :
-    Object.values(data.conversations).find(c => c.researchId === researchId && !c.archived && !c.deletedAt && (!c.inlineSource || c.inlineSource.promoted));
+    fallbackConversation(data, researchId);
 }
 export function linkCard(
   data: WorkspaceData,
@@ -932,12 +944,18 @@ export const workspace = {
     const conversation = state.data.conversations[conversationId];
     if (!conversation) throw new Error('会话不存在。');
     if (conversation.deletedAt) throw new Error('此会话已删除，请先从“已删除会话”恢复。');
+    if (archived && (conversation.nativeState === 'busy' || conversation.requestIds.some(id => state.data.requests[id]?.status === 'generating')))
+      throw new Error('对话正在生成回复，请等它完成后再归档。');
     workspace.updateData(data => {
       data.conversations[conversationId].archived = archived;
       if (archived && data.sessions[conversation.researchId].activeConversationId === conversationId)
-        data.sessions[conversation.researchId].activeConversationId = Object.values(data.conversations).find(c => c.researchId === conversation.researchId && !c.archived && (!c.inlineSource || c.inlineSource.promoted))?.id;
+        data.sessions[conversation.researchId].activeConversationId = fallbackConversation(data, conversation.researchId,
+          conversation.origin && data.requests[conversation.origin.requestId]?.conversationId)?.id;
     });
-    if (archived && !getActiveConversation(state.data, conversation.researchId)) workspace.createConversation(conversation.researchId);
+    if (archived && !getActiveConversation(state.data, conversation.researchId)) {
+      const id = workspace.createConversation(conversation.researchId);
+      workspace.updateData(data => { data.conversations[id].connectionId = conversation.connectionId; });
+    }
   },
   deleteConversation(conversationId: string) {
     const conversation = state.data.conversations[conversationId];
@@ -1015,9 +1033,19 @@ export const workspace = {
   setSelection(selection?: Selection) {
     status({ selection });
   },
+  showMainChat() {
+    workspace.updateData(data => {
+      if (data.scope.kind !== 'research') return;
+      const panel = data.sessions[data.scope.researchId].panel;
+      panel.mode = 'ai';
+      panel.open = false;
+      panel.mainChat = true;
+    });
+  },
   setPanel(mode: PanelMode, open = true) {
     workspace.updateData((data) => {
       const panel = data.sessions[scopeKey(data.scope)].panel;
+      delete panel.mainChat;
       panel.mode = mode;
       panel.open = open;
     });

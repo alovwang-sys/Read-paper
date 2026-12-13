@@ -1,3 +1,4 @@
+import { validateConversationOrigins } from '../domain/chat-branch';
 import { validateOutputs } from '../domain/output';
 import { validateReaderContext } from '../domain/reader-context';
 import { hasFullText } from '../domain/knowledge';
@@ -159,6 +160,7 @@ export function migrateWorkspace(value: unknown): WorkspaceData {
         || source.draftId !== undefined && typeof source.draftId !== 'string') throw new Error('原文旁问答来源损坏，未覆盖现有数据。');
     }
   }
+  validateConversationOrigins(data);
   for (const request of Object.values(data.requests)) {
     const run = request.researchRun;
     if (run?.sourceDocumentIds !== undefined) validateSourceIds(run.sourceDocumentIds);

@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import { ChevronDown, Library, Search, X } from 'lucide-react';
+import { completedTurns } from '../../domain/chat-branch';
 import { hasFullText } from '../../domain/knowledge';
 import { RESEARCH_SOURCE_LIMIT, researchSourceIds } from '../../domain/research-agent';
 import type { Conversation } from '../../domain/types';
@@ -17,10 +18,7 @@ export function ResearchSources({ conversation }: { conversation: Conversation }
   const included = researchSourceIds(research.documentIds, priority, conversation.sourceDocumentIds);
   const checked = researchSourceIds(research.documentIds, priority, pending);
   const valid = (id: string) => !!data.documents[id] && research.documentIds.includes(id);
-  const historyCount = conversation.requestIds.filter(id => {
-    const request = data.requests[id];
-    return request?.researchRun && request.status === 'done' && !request.validationError && !request.superseded;
-  }).length;
+  const historyCount = completedTurns(data, conversation).length;
   const label = !included.every(valid) ? '资料已缺失，重新选择' : !included.length ? '不附资料'
     : conversation.sourceDocumentIds ? `已选 ${included.length} 份资料` : `默认 · ${included.length} 份资料`;
   const needle = query.trim().toLowerCase();
@@ -31,7 +29,7 @@ export function ResearchSources({ conversation }: { conversation: Conversation }
       setPending(conversation.sourceDocumentIds?.filter(valid));
       dialog.current?.showModal();
     }}><Library size={14}/>{label}<ChevronDown size={13}/></button>
-    <small>{historyCount ? `含 ${historyCount} 轮历史` : '无历史消息'}</small>
+    {!!historyCount && <small>含 {historyCount} 轮历史</small>}
     <dialog ref={dialog} className="source-range" aria-label="选择对话资料" onKeyDown={event => event.stopPropagation()}>
       <header><h2>选择对话资料</h2>
         <button className="icon-button" aria-label="取消选择" onClick={() => dialog.current?.close()}><X size={16}/></button>
