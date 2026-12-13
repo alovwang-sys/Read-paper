@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowUp, ArrowUpRight, BookOpen, ChevronDown, ChevronRight, ImagePlus, Plus, Search, Square, X } from 'lucide-react';
-import type { AIConnectionId, AIRequest, Conversation } from '../../domain/types';
+import type { AIConnectionId, AIRequest, ContextSnapshot, Conversation } from '../../domain/types';
 import type { ResearchAgentCapability } from '../../domain/research-agent';
 import { connectionLabel } from '../../services/agents';
 import { getActiveConversation, useWorkspace } from '../../services/workspace';
@@ -16,6 +16,8 @@ import { VoiceInput } from '../ai/VoiceInput';
 import { ChatImagePreview } from './ChatImagePreview';
 import { DeleteConversationButton, DeletedConversations, RenameConversationButton } from '../ai/ConversationManagement';
 import { attachChatImages, removeChatImage } from '../../services/chat-images';
+import { ResearchSources } from './ResearchSources';
+import { ResearchPrompts } from './ResearchPrompts';
 import './workbench.css';
 
 export { focusResearchResource } from '../../services/research-agent';
@@ -32,11 +34,28 @@ export function ResearchAgentTurn({ researchId, request, index, busy }: { resear
   const body = run ? request.result?.body || request.body : request.body;
   function act(operation: () => void) { try { operation(); setError(''); } catch (problem) { setError((problem as Error).message); } }
   async function retry() { setError(''); try { await submitResearchRun(researchId, request.prompt, request.id); } catch (problem) { setError((problem as Error).message); } }
+  function openSource(source: ContextSnapshot) {
+    const document = data.documents[source.documentId];
+    if (!document || (source.documentHash && document.hash !== source.documentHash)) {
+      setError('原文缺失或版本已变更，请核对保留的引用。');
+      return;
+    }
+    const evidence = data.evidence[source.evidenceId];
+    const samePage = evidence?.documentId === source.documentId && evidence.pageIndex === source.pageIndex;
+    act(() => actions.openResource({ kind: 'document', id: source.documentId }, {
+      scope: { kind: 'research', researchId }, target: 'main',
+      anchor: { pageIndex: source.pageIndex, evidenceId: samePage ? evidence.id : undefined },
+    }));
+  }
   function showCitation(number: number) {
-    const evidenceId = request.evidenceIds[number - 1], snapshot = request.context.find(source => source.evidenceId === evidenceId), evidence = data.evidence[evidenceId];
-    const documentId = snapshot?.documentId ?? evidence?.documentId;
-    if (!documentId || !data.documents[documentId]) { setError(`引用 [${number}] 的原文已缺失，请从经典工作台检查来源记录。`); return; }
-    act(() => actions.openResource({ kind: 'document', id: documentId }, { scope: { kind: 'research', researchId }, target: 'inspector', anchor: evidence ? { evidenceId: evidence.id } : { pageIndex: snapshot!.pageIndex } }));
+    const evidenceId = request.evidenceIds[number - 1];
+    const snapshot = request.context.find(source => source.evidenceId === evidenceId);
+    if (snapshot) return openSource(snapshot);
+    const evidence = data.evidence[evidenceId];
+    if (!evidence) { setError(`引用 [${number}] 的原文已缺失，请检查来源记录。`); return; }
+    act(() => actions.openResource({ kind: 'document', id: evidence.documentId }, {
+      scope: { kind: 'research', researchId }, target: 'main', anchor: { evidenceId },
+    }));
   }
   return <article className="research-agent-turn" data-request-id={request.id} aria-label={`第 ${index + 1} 轮`}>
     <section className="research-agent-user-message" aria-label="你的问题"><span className="research-agent-message-author">你</span>{request.prompt.length > 500 ? <details className="research-agent-long-question"><summary>{request.prompt.slice(0, 160)}… <span>展开完整问题</span></summary><p>{request.prompt}</p></details> : <p>{request.prompt}</p>}{!!run?.chatImages?.length && <ChatImagePreview images={run.chatImages} historical/>}{run?.drawingQuestion && <DrawingQuestionPreview question={run.drawingQuestion} historical/>}{run?.focus && <small>围绕：{run.focus.title}</small>}</section>
@@ -53,14 +72,23 @@ export function ResearchAgentTurn({ researchId, request, index, busy }: { resear
       {request.status === 'done' && conversation && discussionAnchor(conversation) && <CarryToConversation researchId={researchId} requestId={request.id} conversationId={conversation.id}/>}
       {failed && <div className="research-agent-error"><span>{request.error || '执行已中断，已有内容仍然保留。'}</span>{run && <button disabled={busy} onClick={() => void retry()}>重试</button>}</div>}
       {!failed && request.error && <p className="research-agent-error">{request.error}</p>}
-      {(run?.sourceSummary || request.context.length > 0 || request.materials?.length || request.events?.length) && <details className="research-agent-scope"><summary>{run ? '本次资料与执行记录' : '当时的来源与执行记录'}</summary>{!!run?.readPages?.length && <p>实际读取 {new Set(run.readPages.map(page => page.documentId)).size} 篇、{run.readPages.length} 页；原句匹配不代表结论已核实。</p>}{run?.sourceSummary && <p>{run.sourceSummary}</p>}{request.context.map((source, sourceIndex) => <blockquote key={`${source.evidenceId}-${sourceIndex}`}><strong>{source.title} · PDF 第 {source.pageIndex + 1} 页</strong><p>{source.quote || '保存的区域证据'}</p><button onClick={() => act(() => actions.openResource({ kind: 'document', id: source.documentId }, { scope: { kind: 'research', researchId }, target: 'inspector', anchor: { pageIndex: source.pageIndex } }))}>查看这段来源</button></blockquote>)}{request.materials?.map(material => <p key={material.id}><strong>{material.title}</strong><br/>{material.text}</p>)}{request.events?.map((event, eventIndex) => <p key={event.id ?? eventIndex}>{event.text}</p>)}</details>}
+      {(run?.sourceDocumentIds || run?.sourceSummary || request.context.length > 0 || request.materials?.length || request.events?.length) && <details className="research-agent-scope"><summary>{run ? '本次资料与执行记录' : '当时的来源与执行记录'}</summary>
+        {!!run?.sourceDocumentIds?.length && <ul className="research-source-log" aria-label="本轮选择的资料">
+          {run.sourceDocumentIds.map(id => {
+            const pages = run.readPages?.filter(page => page.documentId === id).map(page => page.pageIndex + 1);
+            return <li key={id}>{data.documents[id]?.title || '资料已移除'}
+              {!!pages?.length && <small>已读 PDF 第 {pages.join('、')} 页</small>}
+            </li>;
+          })}
+        </ul>}
+        {!!run?.readPages?.length && <p>实际读取 {new Set(run.readPages.map(page => page.documentId)).size} 篇、{run.readPages.length} 页；原句匹配不代表结论已核实。</p>}{run?.sourceSummary && <p>{run.sourceSummary}</p>}{request.context.map((source, sourceIndex) => <blockquote key={`${source.evidenceId}-${sourceIndex}`}><strong>{source.title} · PDF 第 {source.pageIndex + 1} 页</strong><p>{source.quote || '保存的区域证据'}</p><button onClick={() => openSource(source)}>查看这段来源</button></blockquote>)}{request.materials?.map(material => <p key={material.id}><strong>{material.title}</strong><br/>{material.text}</p>)}{request.events?.map((event, eventIndex) => <p key={event.id ?? eventIndex}>{event.text}</p>)}</details>}
       {request.nativeImported && <p className="research-agent-native-note">导入的原生记录；继续原生会话请使用经典工作台。</p>}
       {error && <p className="research-agent-error" role="alert">{error}</p>}
     </section>
   </article>;
 }
 
-export function ResearchAgentHome({ researchId }: { researchId: string }) {
+export function ResearchAgentHome({ researchId, onExitFullscreen }: { researchId: string; onExitFullscreen?: () => void }) {
   const { data, actions } = useWorkspace();
   const conversation = getActiveConversation(data, researchId);
   const requests = (conversation?.requestIds ?? []).map(id => data.requests[id]).filter(Boolean);
@@ -72,7 +100,7 @@ export function ResearchAgentHome({ researchId }: { researchId: string }) {
   useLayoutEffect(() => {
     const element = scroll.current, id = conversation?.id;
     if (!element || !id) return;
-    element.scrollTop = typeof restoreScroll === 'number' ? restoreScroll : element.scrollHeight;
+    element.scrollTop = !requests.length ? 0 : typeof restoreScroll === 'number' ? restoreScroll : element.scrollHeight;
     let lastTop = element.scrollTop;
     nearBottom.current = element.scrollTop + element.clientHeight >= element.scrollHeight - 100;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -108,8 +136,15 @@ export function ResearchAgentHome({ researchId }: { researchId: string }) {
   if (!data.researches[researchId]) return null;
   return <div className="research-agent-conversation-scroll" ref={scroll}><section className="research-agent-home" aria-label="当前研究会话">
     <header className="research-agent-conversation-heading"><h1>{titleOf(conversation?.title)}</h1></header>
-    {!requests.length ? <div className="research-agent-welcome"><h2>你想弄清楚什么？</h2><p>描述目标，让 Agent 查找研究资料、读原文，整理出可继续编辑的成果。</p><div className="research-agent-examples" aria-label="研究目标示例">{['比较这些论文的方法、适用条件与局限，写一份带引用的研究笔记。', '先找出这些研究之间最值得继续追问的问题。'].map(prompt => <button key={prompt} onClick={() => { const current = actions.getActiveConversation(researchId); actions.updateData(next => { next.conversations[current.id].input = prompt; }); document.querySelector<HTMLTextAreaElement>('.research-agent-input')?.focus(); }}>{prompt}<ArrowUp size={15}/></button>)}</div></div> : <div className="research-agent-messages">{requests.map((request, index) => <ResearchAgentTurn key={request.id} researchId={researchId} request={request} index={index} busy={requests.some(item => item.status === 'generating')}/>)}</div>}
-    <details className="research-agent-shared"><summary>本研究的共享成果</summary><p>其他会话形成的文稿、卡片和白板也在这里。打开成果不会切换你的发送会话。</p><div>{(['drafts', 'cards', 'boards'] as const).map((view, index) => <button key={view} onClick={() => actions.openResearchView(researchId, view)}><BookOpen size={15}/>{['文稿', '卡片', '白板'][index]}<ArrowUpRight size={13}/></button>)}</div></details>
+    {!requests.length ? <ResearchPrompts researchId={researchId}/> : <div className="research-agent-messages">{requests.map((request, index) => <ResearchAgentTurn key={request.id} researchId={researchId} request={request} index={index} busy={requests.some(item => item.status === 'generating')}/>)}</div>}
+    <div className="research-agent-shared">
+      <button className="text-button" onClick={() => {
+        onExitFullscreen?.();
+        actions.openResearchView(researchId, 'outputs');
+      }}>
+        <BookOpen size={15}/>查看研究成果<ArrowUpRight size={13}/>
+      </button>
+    </div>
   </section>{newReply && <button className="research-agent-latest" onClick={showLatest}>查看最新回复 <ChevronDown size={14}/></button>}</div>;
 }
 
@@ -137,9 +172,14 @@ export function ResearchAgentDock({ researchId }: { researchId: string }) {
   const nativeReadOnly = !!conversation && !isResearchConversation(data, conversation);
   const text = conversation?.input ?? '';
   async function detect() { setCapabilityError(''); try { setCapabilities(await getResearchAgentCapabilities()); } catch (problem) { setCapabilityError((problem as Error).message); } }
-  useEffect(() => { if (!conversation) createResearchConversation(researchId, 'codex'); void detect(); }, [researchId]);
+  useEffect(() => { if (!conversation) createResearchConversation(researchId, 'model', { navigate: false }); void detect(); }, [researchId]);
   useEffect(() => { if (input.current) { input.current.style.height = 'auto'; input.current.style.height = `${Math.min(input.current.scrollHeight, 136)}px`; } }, [text, conversation?.id]);
-  useEffect(() => { setError(''); }, [conversation?.id]);
+  useEffect(() => {
+    setError('');
+    if (text && (document.activeElement === document.body || document.activeElement?.closest('.research-agent-examples, .research-question-actions'))) {
+      input.current?.focus();
+    }
+  }, [conversation?.id, !!text]);
   async function send() { setError(''); try { await submitResearchRun(researchId, text); } catch (problem) { setError((problem as Error).message); } }
   async function addImages(files: File[]) {
     if (!files.length) return;
@@ -153,6 +193,7 @@ export function ResearchAgentDock({ researchId }: { researchId: string }) {
   return <section className="research-agent-dock" aria-label="研究 Agent">
     {error && <p className="research-agent-error" role="alert">{error}</p>}
     {focus && !drawingQuestion && <div className="research-agent-focus"><span>围绕：{focus.title}</span><button aria-label="清除追问对象" onClick={() => clearResearchFocus(researchId)}><X size={14}/></button></div>}
+    {conversation && !nativeReadOnly && !drawingQuestion && <ResearchSources key={conversation.id} conversation={conversation}/>}
     {/* Only while something is ready to send, so an idle chat keeps its full height. */}
     {conversation && !nativeReadOnly && (!!text.trim() || chatImages.length > 0 || !!drawingQuestion || carried.length > 0) && <DraftRoute researchId={researchId} onError={setError}/>}
     <form className={`research-agent-composer${draggingImages ? ' is-dragging-images' : ''}`} aria-busy={!!running || pendingImages > 0} onDragEnter={event => { if (Array.from(event.dataTransfer.items).some(item => item.kind === 'file' && item.type.startsWith('image/'))) { event.preventDefault(); event.stopPropagation(); setDraggingImages(true); } }} onDragOver={event => { if (Array.from(event.dataTransfer.items).some(item => item.kind === 'file' && item.type.startsWith('image/'))) { event.preventDefault(); event.stopPropagation(); setDraggingImages(true); } }} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setDraggingImages(false); }} onDrop={event => { setDraggingImages(false); const files = Array.from(event.dataTransfer.files); if (files.some(file => file.type.startsWith('image/'))) { event.preventDefault(); event.stopPropagation(); if (!nativeReadOnly) void addImages(files); } }} onSubmit={event => { event.preventDefault(); if (!running && !nativeReadOnly && !attachmentBlocked) void send(); }}>

@@ -1,14 +1,12 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   BookOpen,
   ChevronDown,
   ChevronRight,
-  Compass,
-  FileText,
   Folder,
   FolderOpen,
-  Layers,
   MessageSquare,
+  Network,
   NotebookPen,
   PanelLeftClose,
   Plus,
@@ -17,15 +15,78 @@ import {
 } from 'lucide-react';
 import type { PaperDocument, Research, ResearchViewId, ResourceRef, WorkspaceViewRef } from '../domain/types';
 import { hasFullText } from '../domain/knowledge';
-import { researchResourceIds } from '../domain/research-order';
-import { getActiveConversation, uid, useWorkspace } from '../services/workspace';
+import { researchOutputs } from '../domain/research-order';
+import { getActiveConversation, resourceTitle, useWorkspace } from '../services/workspace';
 import { createResearchConversation, researchConversationLists } from '../services/research-agent';
 import { openAddSource } from '../features/library/AddSourceDialog';
 import { startResourceDrag } from '../features/library/ResourceOpenMenu';
 import { ResearchDirectory } from '../features/research/ResearchDirectory';
 import { ProjectFileStatus } from '../features/research/ProjectFileStatus';
 
-type SubSection = 'conversations' | 'sources' | 'cards' | 'drafts';
+type SubSection = 'conversations' | 'sources' | 'outputs';
+
+function preview<T>(items: T[], limit: number, current?: T) {
+  const first = items.slice(0, limit);
+  if (current && !first.includes(current)) first[limit - 1] = current;
+  return first;
+}
+
+function ProjectGroup({ id, name, open, toggle, onOpen, action, selected, children }: {
+  id: SubSection;
+  name: string;
+  open: boolean;
+  toggle: () => void;
+  onOpen: () => void;
+  action: ReactNode;
+  selected: boolean;
+  children: ReactNode;
+}) {
+  return <section className="codex-sub-section" data-section={id} aria-label={name}>
+    <div className="codex-sub-label">
+      <button className="codex-dir-chevron" aria-expanded={open} aria-label={`${open ? '收起' : '展开'}${name}列表`} onClick={toggle}>
+        {open ? <ChevronDown size={13}/> : <ChevronRight size={13}/>}
+      </button>
+      <button className="project-group-name" aria-current={selected ? 'true' : undefined}
+        title={id === 'conversations' ? '继续研究对话' : '打开全部' + name} onClick={onOpen}>{name}</button>
+      {action}
+    </div>
+    {open && <div className="minimal-paper-list">{children}</div>}
+  </section>;
+}
+
+function NewOutput({ onCreate }: { onCreate: (kind: 'draft' | 'board') => void }) {
+  const [open, setOpen] = useState(false);
+  const container = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    // Closing on blur shifts the list before a pointer click can reach its row.
+    function dismiss(event: MouseEvent) {
+      if (!container.current?.contains(event.target as Node)) setOpen(false);
+    }
+    document.addEventListener('click', dismiss, true);
+    return () => document.removeEventListener('click', dismiss, true);
+  }, [open]);
+  function create(kind: 'draft' | 'board') {
+    setOpen(false);
+    onCreate(kind);
+  }
+  return <div ref={container} className="project-create" onKeyDown={event => {
+    if (open && event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+      trigger.current?.focus();
+    }
+  }}>
+    <button ref={trigger} className="icon-button minimal-group-action" aria-label="新建研究成果" title="新建研究成果"
+      aria-expanded={open} onClick={event => { event.currentTarget.focus(); setOpen(!open); }}><Plus size={15}/></button>
+    {open && <div className="output-choices" role="group" aria-label="选择成果类型">
+      <button onClick={() => create('draft')}><NotebookPen size={14}/>新建文稿</button>
+      <button onClick={() => create('board')}><Network size={14}/>新建白板</button>
+    </div>}
+  </div>;
+}
 
 type Props = {
   research?: Research;
@@ -38,7 +99,7 @@ type Props = {
   onNewResearch: () => void;
   onOpenSearch: () => void;
   onOpenSettings: () => void;
-  onNavigateView: (view: ResearchViewId) => void;
+  onNavigateView: (view: ResearchViewId, researchId?: string) => void;
   onOpenResource: (ref: ResourceRef) => void;
   onSelectConversation: (researchId: string, conversationId: string) => void;
   onStartResourceDrag: () => void;
@@ -70,40 +131,50 @@ export function MinimalSidebar({
 }: Props) {
   const { data, session, actions } = useWorkspace();
   const researches = Object.values(data.researches);
+  const [showAll, setShowAll] = useState<Record<string, boolean>>({});
+  const [collapsedProject, setCollapsedProject] = useState<string>();
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
 
-  function isSectionOpen(researchId: string, section: SubSection): boolean {
-    const key = `${researchId}:${section}`;
-    if (key in collapsedSections) return !collapsedSections[key];
-    return section !== 'cards';
-  }
+  const chats = research ? researchConversationLists(data, research.id).main : [];
+  const activeChatId = research && getActiveConversation(data, research.id)?.id;
+  const currentChat = chats.find(chat => chat.id === activeChatId) ?? chats[0];
+  const chatVisible = !!currentChat && (chatFocus || (session.panel.open && session.panel.mode === 'ai')) && activeChatId === currentChat.id;
+  const documents = research?.documentIds.map(id => data.documents[id]).filter(Boolean) ?? [];
+  const outputs = research ? researchOutputs(data, research.id) : [];
+  const shownChats = research && showAll[research.id] ? chats : preview(chats, 4, currentChat);
+  const shownDocuments = preview(documents, 3, documents.find(doc => active.kind === 'document' && active.id === doc.id));
+  const shownOutputs = preview(outputs, 3, outputs.find(ref => active.kind === ref.kind && active.id === ref.id));
 
-  function toggleSection(researchId: string, section: SubSection) {
-    const key = `${researchId}:${section}`;
-    setCollapsedSections((prev) => ({
-      ...prev,
-      [key]: isSectionOpen(researchId, section),
-    }));
+  function isOpen(section: SubSection) {
+    return !collapsedSections[`${research?.id}:${section}`];
   }
-
-  function createDraft(researchId: string, count: number) {
-    const id = uid('draft');
-    actions.updateData((next) => {
-      next.drafts[id] = {
-        id,
-        researchId,
-        title: `研究文稿 ${count + 1}`,
-        body: '',
-        evidenceIds: [],
-        cardRefs: [],
-      };
-    });
-    onOpenResource({ kind: 'draft', id });
+  function toggle(section: SubSection) {
+    const key = `${research?.id}:${section}`;
+    setCollapsedSections(prev => ({ ...prev, [key]: !prev[key] }));
   }
-
-  function createConversation(researchId: string) {
-    const id = createResearchConversation(researchId, 'model', { navigate: false });
-    onSelectConversation(researchId, id);
+  function reveal(section: SubSection) {
+    if (!isOpen(section)) toggle(section);
+  }
+  function createConversation() {
+    if (!research) return;
+    reveal('conversations');
+    const id = createResearchConversation(research.id, 'model', { navigate: false });
+    onSelectConversation(research.id, id);
+  }
+  function resourceRow(ref: { kind: 'document' | 'draft' | 'board'; id: string }) {
+    const doc = ref.kind === 'document' ? data.documents[ref.id] : undefined;
+    const title = resourceTitle(data, ref) || '未命名';
+    const selected = !chatFocus && active.kind === ref.kind && active.id === ref.id;
+    return <button key={ref.kind + ':' + ref.id} draggable
+      className={`minimal-nav-item is-draggable ${selected ? 'active' : ''}`}
+      aria-current={selected ? 'page' : undefined} title={title}
+      onDragStart={event => { onStartResourceDrag(); startResourceDrag(event, ref, data.scope); }}
+      onClick={() => onOpenResource(ref)}>
+      {doc ? <span className={`minimal-status-dot ${statusTone(doc)}`} aria-hidden="true"/>
+        : ref.kind === 'draft' ? <NotebookPen className="output-icon" size={14}/> : <Network className="output-icon board" size={14}/>}
+      <span className="minimal-item-label">{title}</span>
+      {doc && !hasFullText(doc) && <span className="minimal-item-tag">无全文</span>}
+    </button>;
   }
 
   return (
@@ -125,7 +196,7 @@ export function MinimalSidebar({
       </div>
 
       <div className="minimal-quick-row">
-        <button type="button" className="minimal-search-bar" onClick={onOpenSearch}>
+        <button type="button" className="minimal-search-bar" onClick={onOpenSearch} aria-label="全局搜索">
           <Search size={14} />
           <span>搜索文献与笔记…</span>
           {!narrow && <kbd>⌘K</kbd>}
@@ -149,369 +220,76 @@ export function MinimalSidebar({
 
           {researches.length > 0 ? (
             <div className="codex-dir-list">
-              {researches.map((item) => {
+              {researches.map(item => {
                 const isActive = research?.id === item.id;
-                const scope = { kind: 'research' as const, researchId: item.id };
-                const documents = isActive
-                  ? item.documentIds.map((id) => data.documents[id]).filter(Boolean)
-                  : [];
-                const cards = isActive
-                  ? item.cardIds.map((id) => data.cards[id]).filter(Boolean)
-                  : [];
-                const drafts = isActive
-                  ? researchResourceIds(data, item.id, 'draft')
-                      .map((id) => data.drafts[id])
-                      .filter(Boolean)
-                  : [];
-                const conversations = isActive
-                  ? researchConversationLists(data, item.id).main
-                  : [];
-                const activeConvId = isActive ? getActiveConversation(data, item.id)?.id : undefined;
-                const chatVisible =
-                  isActive && (chatFocus || (session.panel.open && session.panel.mode === 'ai'));
-
-                const convOpen = isSectionOpen(item.id, 'conversations');
-                const sourcesOpen = isSectionOpen(item.id, 'sources');
-                const cardsOpen = isSectionOpen(item.id, 'cards');
-                const draftsOpen = isSectionOpen(item.id, 'drafts');
-
-                return (
-                  <div
-                    key={item.id}
-                    className={`codex-dir-node ${isActive ? 'is-expanded' : ''}`}
-                    data-research-id={item.id}
-                  >
-                    <div className={`codex-dir-header ${isActive ? 'is-active' : ''}`}>
-                      <button
-                        type="button"
-                        className="codex-dir-trigger"
-                        aria-expanded={isActive}
-                        title={
-                          item.directory?.path
-                            ? `${item.title}\n本地目录：${item.directory.path}`
-                            : item.title
-                        }
-                        onClick={() => onSwitchResearch(item.id)}
-                      >
-                        <span className="codex-dir-chevron" aria-hidden="true">
-                          {isActive ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                        </span>
-                        <span className="codex-dir-folder" aria-hidden="true">
-                          {isActive ? <FolderOpen size={15} /> : <Folder size={15} />}
-                        </span>
-                        <span className="minimal-item-label">{item.title || '未命名研究'}</span>
-                      </button>
-                      <div className="codex-dir-actions">
-                        <ResearchDirectory researchId={item.id} settings />
-                        {isActive && (
-                          <button
-                            type="button"
-                            className="icon-button minimal-group-action"
-                            aria-label="添加文献"
-                            title="导入 PDF 或添加文献"
-                            onClick={() => openAddSource({ scope })}
-                          >
-                            <Plus size={13} />
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    {isActive && (
-                      <div className="codex-dir-children">
-                        {item.directory?.path && (
-                          <div className="codex-dir-path" title={item.directory.path}>
-                            {item.directory.path.split(/[\\/]/).filter(Boolean).slice(-2).join('/')}
-                          </div>
-                        )}
-
-                        {/* 1. 对话记录 */}
-                        <div className="codex-sub-section" data-section="conversations">
-                          <div className="codex-sub-label">
-                            <button
-                              type="button"
-                              className="codex-sub-toggle"
-                              aria-expanded={convOpen}
-                              onClick={() => toggleSection(item.id, 'conversations')}
-                            >
-                              {convOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
-                              <span>对话</span>
-                            </button>
-                            <button
-                              type="button"
-                              className="icon-button minimal-group-action"
-                              aria-label="新建对话"
-                              title="新建研究对话"
-                              onClick={() => createConversation(item.id)}
-                            >
-                              <Plus size={12} />
-                            </button>
-                          </div>
-                          {convOpen && (
-                            <div className="minimal-paper-list">
-                              {conversations.length > 0 ? (
-                                conversations.slice(0, 6).map((conv) => {
-                                  const isCurrent = chatVisible && activeConvId === conv.id;
-                                  return (
-                                    <button
-                                      type="button"
-                                      key={conv.id}
-                                      className={`minimal-nav-item ${isCurrent ? 'active' : ''}`}
-                                      title={conv.title?.trim() || '新对话'}
-                                      onClick={() => onSelectConversation(item.id, conv.id)}
-                                    >
-                                      <MessageSquare size={13} />
-                                      <span className="minimal-item-label">
-                                        {conv.title?.trim() || '新对话'}
-                                      </span>
-                                    </button>
-                                  );
-                                })
-                              ) : (
-                                <button
-                                  type="button"
-                                  className="minimal-empty-cta"
-                                  onClick={() => createConversation(item.id)}
-                                >
-                                  <MessageSquare size={13} />
-                                  <span>开始新对话</span>
-                                </button>
-                              )}
-                            </div>
-                          )}
-                        </div>
-
-                        {/* 2. 文献（支持拖拽到中间分屏） */}
-                        <div className="codex-sub-section" data-section="sources">
-                          <div className="codex-sub-label">
-                            <button
-                              type="button"
-                              className={`codex-sub-toggle ${active.kind === 'researchView' && active.id === 'sources' && !chatFocus ? 'is-active' : ''}`}
-                              aria-expanded={sourcesOpen}
-                              onClick={() => toggleSection(item.id, 'sources')}
-                            >
-                              {sourcesOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
-                              <span>文献</span>
-                            </button>
-                            <div className="codex-sub-actions">
-                              <button
-                                type="button"
-                                className="codex-sub-link"
-                                title="打开文献管理页"
-                                onClick={() => onNavigateView('sources')}
-                              >
-                                全部
-                              </button>
-                              <button
-                                type="button"
-                                className="icon-button minimal-group-action"
-                                aria-label="添加文献"
-                                title="导入 PDF 或添加文献"
-                                onClick={() => openAddSource({ scope })}
-                              >
-                                <Plus size={12} />
-                              </button>
-                            </div>
-                          </div>
-                          {sourcesOpen &&
-                            (documents.length > 0 ? (
-                              <div className="minimal-paper-list">
-                                {documents.slice(0, 8).map((doc) => {
-                                  const isCurrent =
-                                    !chatFocus && active.kind === 'document' && active.id === doc.id;
-                                  return (
-                                    <button
-                                      type="button"
-                                      key={doc.id}
-                                      draggable
-                                      className={`minimal-nav-item minimal-paper-item is-draggable ${isCurrent ? 'active' : ''}`}
-                                      title={`${doc.title}（可拖到中间分屏）`}
-                                      onDragStart={(event) => {
-                                        onStartResourceDrag();
-                                        startResourceDrag(
-                                          event,
-                                          { kind: 'document', id: doc.id },
-                                          scope,
-                                        );
-                                      }}
-                                      onClick={() => onOpenResource({ kind: 'document', id: doc.id })}
-                                    >
-                                      <span
-                                        className={`minimal-status-dot ${statusTone(doc)}`}
-                                        aria-hidden="true"
-                                      />
-                                      <span className="minimal-item-label">{doc.title}</span>
-                                      {!hasFullText(doc) && (
-                                        <span className="minimal-item-tag">摘要</span>
-                                      )}
-                                    </button>
-                                  );
-                                })}
-                                {documents.length > 8 && (
-                                  <button
-                                    type="button"
-                                    className="minimal-more-link"
-                                    onClick={() => onNavigateView('sources')}
-                                  >
-                                    查看全部文献…
-                                  </button>
-                                )}
-                              </div>
-                            ) : (
-                              <button
-                                type="button"
-                                className="minimal-empty-cta"
-                                onClick={() => openAddSource({ scope })}
-                              >
-                                <Plus size={13} />
-                                <span>导入第一篇论文</span>
-                              </button>
-                            ))}
-                        </div>
-
-                        {/* 3. 卡片与摘录（可折叠展开 + 卡片可拖拽） */}
-                        <div className="codex-sub-section" data-section="cards">
-                          <div className="codex-sub-label">
-                            <button
-                              type="button"
-                              className={`codex-sub-toggle ${!chatFocus && active.kind === 'researchView' && (active.id === 'cards' || active.id === 'excerpts') ? 'is-active' : ''}`}
-                              aria-expanded={cardsOpen}
-                              onClick={() => toggleSection(item.id, 'cards')}
-                            >
-                              {cardsOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
-                              <span>卡片与摘录</span>
-                            </button>
-                            <button
-                              type="button"
-                              className="codex-sub-link"
-                              title="打开卡片与摘录总览"
-                              onClick={() => onNavigateView('cards')}
-                            >
-                              管理
-                            </button>
-                          </div>
-                          {cardsOpen && (
-                            <div className="minimal-paper-list">
-                              {cards.slice(0, 6).map((card) => {
-                                const isCurrent =
-                                  !chatFocus && active.kind === 'card' && active.id === card.id;
-                                return (
-                                  <button
-                                    type="button"
-                                    key={card.id}
-                                    draggable
-                                    className={`minimal-nav-item is-draggable ${isCurrent ? 'active' : ''}`}
-                                    title={`${card.title || '未命名卡片'}（可拖到中间分屏）`}
-                                    onDragStart={(event) => {
-                                      onStartResourceDrag();
-                                      startResourceDrag(
-                                        event,
-                                        { kind: 'card', id: card.id },
-                                        scope,
-                                      );
-                                    }}
-                                    onClick={() => onOpenResource({ kind: 'card', id: card.id })}
-                                  >
-                                    <Layers size={13} />
-                                    <span className="minimal-item-label">
-                                      {card.title || '未命名卡片'}
-                                    </span>
-                                  </button>
-                                );
-                              })}
-                              <button
-                                type="button"
-                                className="minimal-more-link"
-                                onClick={() => onNavigateView('excerpts')}
-                              >
-                                查看全部摘录…
-                              </button>
-                            </div>
-                          )}
-                        </div>
-
-                        {/* 4. 文稿（可折叠 + 拖拽分屏） */}
-                        <div className="codex-sub-section" data-section="drafts">
-                          <div className="codex-sub-label">
-                            <button
-                              type="button"
-                              className={`codex-sub-toggle ${!chatFocus && active.kind === 'researchView' && active.id === 'drafts' ? 'is-active' : ''}`}
-                              aria-expanded={draftsOpen}
-                              onClick={() => toggleSection(item.id, 'drafts')}
-                            >
-                              {draftsOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
-                              <span>文稿</span>
-                            </button>
-                            <button
-                              type="button"
-                              className="icon-button minimal-group-action"
-                              aria-label="新建文稿"
-                              title="新建研究文稿"
-                              onClick={() => createDraft(item.id, drafts.length)}
-                            >
-                              <Plus size={12} />
-                            </button>
-                          </div>
-                          {draftsOpen &&
-                            (drafts.length > 0 ? (
-                              <div className="minimal-paper-list">
-                                {drafts.slice(0, 5).map((draft) => {
-                                  const isCurrent =
-                                    !chatFocus &&
-                                    active.kind === 'draft' &&
-                                    active.id === draft.id;
-                                  return (
-                                    <button
-                                      type="button"
-                                      key={draft.id}
-                                      draggable
-                                      className={`minimal-nav-item is-draggable ${isCurrent ? 'active' : ''}`}
-                                      title={`${draft.title}（可拖到中间分屏）`}
-                                      onDragStart={(event) => {
-                                        onStartResourceDrag();
-                                        startResourceDrag(
-                                          event,
-                                          { kind: 'draft', id: draft.id },
-                                          scope,
-                                        );
-                                      }}
-                                      onClick={() =>
-                                        onOpenResource({ kind: 'draft', id: draft.id })
-                                      }
-                                    >
-                                      <NotebookPen size={13} />
-                                      <span className="minimal-item-label">{draft.title}</span>
-                                    </button>
-                                  );
-                                })}
-                              </div>
-                            ) : (
-                              <button
-                                type="button"
-                                className="minimal-empty-cta"
-                                onClick={() => createDraft(item.id, 0)}
-                              >
-                                <FileText size={13} />
-                                <span>开始写研究文稿</span>
-                              </button>
-                            ))}
-                        </div>
-
-                        {/* 5. 研究总览 */}
-                        <div className="codex-sub-section">
-                          <button
-                            type="button"
-                            className={`minimal-nav-item ${!chatFocus && active.kind === 'researchView' && active.id === 'home' ? 'active' : ''}`}
-                            onClick={() => onNavigateView('home')}
-                          >
-                            <Compass size={14} />
-                            <span className="minimal-item-label">研究总览</span>
-                          </button>
-                        </div>
-                      </div>
-                    )}
+                const expanded = isActive && collapsedProject !== item.id;
+                const title = item.title.trim() || '未命名研究';
+                const home = isActive && !chatFocus && active.kind === 'researchView' && active.id === 'home';
+                return <div key={item.id} className={`codex-dir-node ${expanded ? 'is-expanded' : ''}`} data-research-id={item.id}>
+                  <div className={`codex-dir-header ${isActive ? 'is-active' : ''}`}>
+                    <button className="codex-dir-chevron" aria-expanded={expanded} aria-label={`${expanded ? '收起' : '展开'}项目：${title}`}
+                      onClick={() => {
+                        setCollapsedProject(expanded ? item.id : undefined);
+                        if (!isActive) onSwitchResearch(item.id);
+                      }}>
+                      {expanded ? <ChevronDown size={14}/> : <ChevronRight size={14}/>}
+                    </button>
+                    <button className="codex-dir-trigger" aria-current={home ? 'page' : undefined}
+                      title={`打开研究主页 · ${title}${item.directory?.path ? '\n' + item.directory.path : ''}`}
+                      onClick={() => { setCollapsedProject(undefined); onNavigateView('home', item.id); }}>
+                      <span className="codex-dir-folder">{expanded ? <FolderOpen size={15}/> : <Folder size={15}/>}</span>
+                      <span className="minimal-item-label">{title}</span>
+                    </button>
+                    <ResearchDirectory researchId={item.id} settings />
                   </div>
-                );
+                  {expanded && <div className="codex-dir-children">
+                    <ProjectGroup name="对话" id="conversations" open={isOpen('conversations')}
+                      toggle={() => toggle('conversations')} selected={chatVisible}
+                      onOpen={() => {
+                        reveal('conversations');
+                        if (currentChat) onSelectConversation(item.id, currentChat.id);
+                      }}
+                      action={<button className="icon-button minimal-group-action" aria-label="新建对话" title="新建对话"
+                        onClick={createConversation}><Plus size={15}/></button>}>
+                      {shownChats.map(chat => {
+                        const selected = chatVisible && currentChat?.id === chat.id;
+                        const label = chat.title?.trim() || '新对话';
+                        return <button key={chat.id} className={`minimal-nav-item ${selected ? 'active' : ''}`}
+                          title={label} aria-label={`打开会话：${label}`} aria-current={selected ? 'true' : undefined}
+                          onClick={() => onSelectConversation(item.id, chat.id)}>
+                          <MessageSquare size={13}/><span className="minimal-item-label">{label}</span>
+                        </button>;
+                      })}
+                      {!chats.length && <button className="minimal-more-link" onClick={createConversation}>开始第一段对话</button>}
+                      {chats.length > 4 && <button className="minimal-more-link" aria-expanded={!!showAll[item.id]}
+                        onClick={() => setShowAll(prev => ({ ...prev, [item.id]: !prev[item.id] }))}>
+                        {showAll[item.id] ? '收起较早对话' : '查看全部对话'}
+                      </button>}
+                    </ProjectGroup>
+
+                    <ProjectGroup name="资料" id="sources" open={isOpen('sources')} toggle={() => toggle('sources')}
+                      selected={!chatFocus && active.kind === 'researchView' && active.id === 'sources'}
+                      onOpen={() => onNavigateView('sources')}
+                      action={<button className="icon-button minimal-group-action" aria-label="添加资料" title="添加资料"
+                        onClick={() => { reveal('sources'); openAddSource({ scope: data.scope }); }}><Plus size={15}/></button>}>
+                      {shownDocuments.map(doc => resourceRow({ kind: 'document', id: doc.id }))}
+                      {!documents.length && <button className="minimal-more-link" onClick={() => openAddSource({ scope: data.scope })}>导入第一篇论文</button>}
+                      {documents.length > 3 && <button className="minimal-more-link" onClick={() => onNavigateView('sources')}>查看全部资料</button>}
+                    </ProjectGroup>
+
+                    <ProjectGroup name="研究成果" id="outputs" open={isOpen('outputs')} toggle={() => toggle('outputs')}
+                      selected={!chatFocus && active.kind === 'researchView' && ['outputs', 'boards', 'drafts'].includes(active.id)}
+                      onOpen={() => onNavigateView('outputs')}
+                      action={<NewOutput onCreate={kind => {
+                        reveal('outputs');
+                        onOpenResource({ kind, id: actions.createWritingResource(item.id, kind) });
+                      }}/>}>
+                      {shownOutputs.map(resourceRow)}
+                      {!outputs.length && <button className="minimal-more-link" onClick={() => onNavigateView('outputs')}>创建文稿或白板</button>}
+                      {outputs.length > 3 && <button className="minimal-more-link" onClick={() => onNavigateView('outputs')}>查看全部成果</button>}
+                    </ProjectGroup>
+                  </div>}
+                </div>;
               })}
             </div>
           ) : (

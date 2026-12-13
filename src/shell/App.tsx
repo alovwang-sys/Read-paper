@@ -3,13 +3,9 @@ import {
   ArrowLeft,
   BookOpen,
   Check,
-  ChevronRight,
-  FileText,
   Layers,
   Menu,
-  Network,
   Plus,
-  Search,
   Sparkles,
   X,
 } from 'lucide-react';
@@ -28,7 +24,7 @@ import { PendingResearchRecovery } from '../features/research/PendingResearchRec
 import { LibraryView } from '../features/library/LibraryView';
 import { SourcesView } from '../features/library/SourcesView';
 import { DocumentDetail } from '../features/library/DocumentDetail';
-import { ResourceOpenMenu } from '../features/library/ResourceOpenMenu';
+import { KnowledgeSearch } from './KnowledgeSearch';
 import { SourcePreview } from '../features/library/SourcePreview';
 import { AddSourceDialog, openAddSource, SourceDropZone } from '../features/library/AddSourceDialog';
 import { ResourceListView } from '../features/research/ResourceListView';
@@ -42,25 +38,12 @@ import { WritingView } from '../features/writing/WritingView';
 import { WorkspaceSplit } from './WorkspaceSplit';
 import { paneGroups } from '../services/panes';
 import { DesktopWindowControls } from './DesktopWindowControls';
-import { researchViews } from './ResearchNavigation';
 import { MinimalSidebar } from './MinimalSidebar';
 import { CompanionAIConversation, CompanionPanel } from './CompanionPanel';
 import { BackupControls } from '../features/settings/BackupControls';
 import { AISettingsForm } from '../features/settings/AISettingsForm';
 import './workbench-shell.css';
 import './minimal-reader.css';
-
-function ResourceIcon({ kind, size = 16 }: { kind: string; size?: number }) {
-  const Icon =
-    kind === 'document'
-      ? BookOpen
-      : kind === 'board' || kind === 'research'
-        ? Network
-        : kind === 'card'
-          ? Layers
-          : FileText;
-  return <Icon size={size} />;
-}
 
 class ErrorBoundary extends Component<{ children: ReactNode }, { error?: string }> {
   state: { error?: string } = {};
@@ -98,8 +81,8 @@ export function App() {
   const [narrow, setNarrow] = useState(window.innerWidth <= 1024);
   const [navigationOpen, setNavigationOpen] = useState(false);
   const [chatFocus, setChatFocus] = useState(false);
+  const focusOrigin = useRef<string | undefined>(undefined);
   const [dialog, setDialog] = useState<'new' | 'search' | 'settings' | null>(null);
-  const [search, setSearch] = useState('');
   const lastFocus = useRef<HTMLElement | null>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const navigationTrigger = useRef<HTMLElement | null>(null);
@@ -123,11 +106,7 @@ export function App() {
     ? currentConversation?.title?.trim() || '研究对话'
     : active.kind === 'sourcePreview'
       ? '资料预览'
-      : active.kind === 'researchView'
-        ? researchViews.find((item) => item.id === active.id)?.name ?? '研究总览'
-        : active.kind === 'collection'
-          ? '资料库'
-          : resourceTitle(data, active);
+      : active.kind === 'collection' ? '资料库' : resourceTitle(data, active);
 
   const [columnBounds, setColumnBounds] = useState({
     left: 236,
@@ -137,7 +116,7 @@ export function App() {
   });
 
   function mainMinimum() {
-    return Math.min(520, window.innerWidth - (window.innerWidth > 1024 ? 210 : 0) - 320);
+    return Math.min(560, window.innerWidth - (window.innerWidth > 1024 ? 210 : 0) - 320);
   }
   function sidebarMaximum() {
     return Math.max(
@@ -234,7 +213,7 @@ export function App() {
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [dialog, navigationOpen, session.panel.mode, session.panel.open]);
+  }, [dialog, narrow, navigationOpen, session.panel.mode, session.panel.open]);
 
   useEffect(() => {
     if (dialog) dialogRef.current?.querySelector<HTMLInputElement>('input')?.focus();
@@ -257,6 +236,7 @@ export function App() {
 
   function showDialog(kind: typeof dialog) {
     lastFocus.current = document.activeElement as HTMLElement;
+    if (narrow) setNavigationOpen(false);
     setDialog(kind);
   }
 
@@ -270,15 +250,21 @@ export function App() {
   }, [research?.id]);
 
   useEffect(() => {
-    if (chatFocus && active.kind === 'sourcePreview') {
+    if (!chatFocus) { focusOrigin.current = undefined; return; }
+    const key = active.kind + ':' + active.id;
+    focusOrigin.current ??= key;
+    if (session.panel.open && session.panel.mode !== 'ai') {
+      setChatFocus(false);
+    } else if (focusOrigin.current !== key) {
       setChatFocus(false);
       actions.setPanel('ai', true);
     }
-  }, [active.kind, active.id, chatFocus]);
+  }, [active.kind, active.id, chatFocus, session.panel.open, session.panel.mode]);
 
-  function navigate(view: ResearchViewId) {
+  function navigate(view: ResearchViewId, researchId = research?.id) {
+    if (chatFocus && researchId === research?.id) actions.setPanel('ai', true);
     setChatFocus(false);
-    if (research) actions.openResearchView(research.id, view);
+    if (researchId) actions.openResearchView(researchId, view);
     if (narrow) closeNavigation();
   }
 
@@ -364,7 +350,7 @@ export function App() {
         ) : ref.id === 'cards' ? (
           <CardsView researchId={research.id} />
         ) : (
-          <ResourceListView researchId={research.id} kind={ref.id === 'boards' ? 'board' : 'draft'} />
+          <ResourceListView researchId={research.id} kind={ref.id === 'outputs' ? 'outputs' : ref.id === 'boards' ? 'board' : 'draft'} />
         )
       ) : (
         <div className="empty-state">请先选择研究。</div>
@@ -439,14 +425,6 @@ export function App() {
     }
   }, [loaded, research?.id, totalOpenTabs, session.panel.open, session.panel.mode, chatFocus]);
 
-  const allRefs: ResourceRef[] = [
-    ...Object.keys(data.documents).map((id) => ({ kind: 'document' as const, id })),
-    ...Object.keys(data.cards).map((id) => ({ kind: 'card' as const, id })),
-    ...Object.keys(data.researches).map((id) => ({ kind: 'research' as const, id })),
-    ...Object.keys(data.boards).map((id) => ({ kind: 'board' as const, id })),
-    ...Object.keys(data.drafts).map((id) => ({ kind: 'draft' as const, id })),
-  ];
-
   if (!loaded)
     return (
       <div className="loading-screen">
@@ -506,10 +484,7 @@ export function App() {
                 state.sidebarCollapsed = true;
               });
           }}
-          onSwitchResearch={(id) => {
-            actions.switchResearch(id);
-            if (narrow) closeNavigation();
-          }}
+          onSwitchResearch={actions.switchResearch}
           onNewResearch={() => showDialog('new')}
           onOpenSearch={() => showDialog('search')}
           onOpenSettings={() => showDialog('settings')}
@@ -712,6 +687,7 @@ export function App() {
       </div>
 
       <CompanionPanel
+        key={scopeKey(data.scope)}
         open={panelOpen}
         mode={companionMode}
         notesTab={notesTab}
@@ -769,83 +745,17 @@ export function App() {
             aria-label={dialog === 'search' ? '全局搜索' : '存储与设置'}
           >
             <div className="modal-heading">
-              <h2>{dialog === 'search' ? '搜索文献与笔记' : '设置与本地存储'}</h2>
+              <h2>{dialog === 'search' ? '搜索研究内容' : '设置与本地存储'}</h2>
               <button className="icon-button" aria-label="关闭弹层" onClick={closeDialog}>
                 <X size={18} />
               </button>
             </div>
             {dialog === 'search' ? (
-              <>
-                <label className="search-input">
-                  <Search size={18} />
-                  <input
-                    aria-label="搜索全部资料"
-                    value={search}
-                    onChange={(event) => setSearch(event.target.value)}
-                    placeholder="论文标题、观点卡片、研究文稿…"
-                  />
-                </label>
-                <div className="search-results">
-                  {allRefs
-                    .filter((ref) =>
-                      resourceTitle(data, ref).toLowerCase().includes(search.toLowerCase()),
-                    )
-                    .map((ref) => {
-                      const owner =
-                        ref.kind === 'research'
-                          ? ref.id
-                          : ref.kind === 'board'
-                            ? data.boards[ref.id].researchId
-                            : ref.kind === 'draft'
-                              ? data.drafts[ref.id].researchId
-                              : undefined;
-                      const linked =
-                        research &&
-                        (ref.kind === 'document'
-                          ? research.documentIds.includes(ref.id)
-                          : ref.kind === 'card' && research.cardIds.includes(ref.id));
-                      const targetScope = owner
-                        ? { kind: 'research' as const, researchId: owner }
-                        : linked
-                          ? data.scope
-                          : { kind: 'library' as const };
-                      return (
-                        <div className="search-result-row" key={`${ref.kind}:${ref.id}`}>
-                          <button
-                            className="search-result-open"
-                            onClick={() => {
-                              actions.openResource(ref, { scope: targetScope, target: 'main' });
-                              closeDialog();
-                            }}
-                          >
-                            <ResourceIcon kind={ref.kind} />
-                            <span>
-                              {resourceTitle(data, ref)}
-                              <small>
-                                {owner
-                                  ? owner === research?.id
-                                    ? '当前研究'
-                                    : '切换研究并打开'
-                                  : linked
-                                    ? '当前研究'
-                                    : '在资料库查看'}
-                              </small>
-                            </span>
-                            <ChevronRight size={14} />
-                          </button>
-                          {scopeKey(targetScope) === scopeKey(data.scope) &&
-                            ref.kind !== 'research' && (
-                              <ResourceOpenMenu
-                                resource={ref}
-                                scope={targetScope}
-                                onOpened={closeDialog}
-                              />
-                            )}
-                        </div>
-                      );
-                    })}
-                </div>
-              </>
+              <KnowledgeSearch onOpened={() => {
+                setChatFocus(false);
+                setNavigationOpen(false);
+                closeDialog();
+              }}/>
             ) : (
               <div className="settings-content">
                 <AISettingsForm />

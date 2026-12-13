@@ -8,7 +8,13 @@ export type WorkspaceScope =
   | { kind: 'research'; researchId: string }
   | { kind: 'library' };
 export type CollectionId = 'documents' | 'cards';
-export type ResearchViewId = 'home' | 'sources' | 'excerpts' | 'cards' | 'boards' | 'drafts';
+export const researchViewTitles = {
+  home: '研究主页', sources: '资料', excerpts: '摘录', cards: '卡片',
+  boards: '白板', drafts: '文稿', outputs: '研究成果',
+} as const;
+export type ResearchViewId = keyof typeof researchViewTitles;
+export const isResearchViewId = (id: unknown): id is ResearchViewId =>
+  typeof id === 'string' && Object.hasOwn(researchViewTitles, id);
 export type LibraryFilter = 'all' | 'unassigned' | 'research';
 export type PanelMode = 'excerpts' | 'cards' | 'ai';
 export type Research = {
@@ -549,6 +555,7 @@ export type AIRequest = {
   paperBriefState?: 'preparing' | 'selection-only' | 'error';
   boardResearch?: BoardResearchOrigin & { focus: ResourceRef[] };
   researchRun?: {
+    sourceDocumentIds?: string[];
     chatImages?: ChatImageAttachment[];
     literatureSearches?: import('./research-agent').ResearchLiteratureSearch[];
     drawingQuestion?: DrawingQuestion;
@@ -566,6 +573,8 @@ export type Conversation = {
   contextIds: string[];
   requestIds: string[];
   input?: string;
+  /** Undefined follows research order. An explicit list stays with this conversation. */
+  sourceDocumentIds?: string[];
   researchFocus?: { ref: ResourceRef; title: string; body: string };
   drawingQuestion?: DrawingQuestion;
   chatImages?: ChatImageAttachment[];

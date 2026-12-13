@@ -21,6 +21,29 @@ const layout = () => workspace.getSession().layout!;
 const groups = () => paneGroups(layout().root);
 
 describe('窗格与独立阅读视图', () => {
+  it('研究成果复用原有标签，切换研究和回到主页保留筛选与未完成的文稿', () => {
+    const scope = { kind: 'research' as const, researchId: 'research-a' };
+    const draft = workspace.createWritingResource(scope.researchId, 'draft');
+    const board = workspace.createWritingResource(scope.researchId, 'board');
+    workspace.openResource({ kind: 'draft', id: draft }, { scope, target: 'main' });
+    workspace.updateData(data => { data.drafts[draft].body = '保留未完成的结论'; });
+    workspace.openResearchView(scope.researchId, 'outputs');
+    const tabId = groups()[0].activeTabId!;
+    const filters = { outputFilter: 'board', outputQuery: '证据' };
+    workspace.setViewState(filters, tabId);
+    workspace.openResearchView('research-b', 'outputs');
+    expect(findPaneTab(layout(), tabId)).toBeUndefined();
+    workspace.switchResearch(scope.researchId);
+    expect(workspace.getSession().active).toEqual({ kind: 'researchView', id: 'outputs' });
+    workspace.openResearchView(scope.researchId, 'home');
+    workspace.openResearchView(scope.researchId, 'outputs');
+    expect(groups()[0].activeTabId).toBe(tabId);
+    expect(findPaneTab(layout(), tabId)?.tab.viewState).toEqual(filters);
+    const data = migrateWorkspace(workspace.getState().data);
+    expect(data.drafts[draft].body).toBe('保留未完成的结论');
+    expect(data.boards[board].researchId).toBe(scope.researchId);
+  });
+
   it('唯一标签直接拖到自身边缘时复制同篇视图，原位置保留', () => {
     const first = groups()[0], original = first.tabs[0];
     expect(first.tabs).toHaveLength(1);

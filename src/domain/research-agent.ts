@@ -48,3 +48,23 @@ export type ResearchAgentEvent =
   | { type: 'done'; model?: string; nativeSessionId?: string; readPages: { documentId: string; pageIndex: number }[] }
   | { type: 'error'; error: string };
 export type ResearchAgentCapability = { id: AIConnectionId; research: boolean; images?: boolean; detail: string };
+
+export const RESEARCH_SOURCE_LIMIT = 8;
+
+export function validateSourceIds(ids: unknown): asserts ids is string[] {
+  if (!Array.isArray(ids) || ids.length > RESEARCH_SOURCE_LIMIT || new Set(ids).size !== ids.length ||
+    ids.some(id => typeof id !== 'string' || !id.trim())) {
+    throw new Error('研究对话的资料范围无效，请重新选择资料。');
+  }
+}
+
+/** The same order drives the preview, PDF extraction and retry snapshot. An empty list is intentional. */
+export function researchSourceIds(documentIds: string[], focusId?: string, selected?: string[]) {
+  if (selected !== undefined) {
+    validateSourceIds(selected);
+    return [...selected];
+  }
+  const ordered = focusId && documentIds.includes(focusId)
+    ? [focusId, ...documentIds.filter(id => id !== focusId)] : documentIds;
+  return ordered.slice(0, RESEARCH_SOURCE_LIMIT);
+}

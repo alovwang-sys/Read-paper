@@ -1,3 +1,4 @@
+import { researchViewTitles } from '../domain/types';
 import { validateTextAnchor } from '../domain/reader-context';
 import { evidenceGroup, findEvidenceSelection, type EvidenceFragment } from '../domain/evidence';
 import { useContext, useMemo, useState, useSyncExternalStore, type Dispatch, type SetStateAction } from 'react';
@@ -97,7 +98,7 @@ function structure(layout?: WorkspaceLayout): string {
 }
 function rememberLayoutUndo(key: string, before: WorkspaceLayout) { layoutUndo.set(key, before); emit(); }
 export function resourceTitle(data: WorkspaceData, ref: WorkspaceViewRef) {
-  if (ref.kind === 'researchView') return ({ home: '研究主页', sources: '资料', excerpts: '摘录', cards: '卡片', boards: '白板', drafts: '文稿' })[ref.id];
+  if (ref.kind === 'researchView') return researchViewTitles[ref.id];
   if (ref.kind === 'collection') return ref.id === 'cards' ? '资料库 · 卡片' : '资料库';
   if (ref.kind === 'sourcePreview') return Object.values(data.sessions).flatMap(s => s.layout ? paneGroups(s.layout.root).flatMap(p => p.tabs) : []).find(t => sameRef(t.ref, ref))?.preview?.candidate.title ?? '来源预览';
   const entities =
@@ -659,6 +660,8 @@ export const workspace = {
           ...session.panel,
           open: true,
           mode: 'cards',
+          findEvidenceFor: undefined,
+          citation: undefined,
           ref,
           anchor: options.anchor,
         };
@@ -939,6 +942,16 @@ export const workspace = {
       panel.conversationSource = structuredClone(source);
       panel.sourceReturnRef = returnRef;
     });
+  },
+  createWritingResource(researchId: string, kind: 'board' | 'draft') {
+    const id = uid(kind);
+    workspace.updateData(data => {
+      if (!data.researches[researchId]) throw new Error('研究不存在。');
+      const number = researchResourceIds(data, researchId, kind).length + 1;
+      if (kind === 'board') data.boards[id] = { id, researchId, title: `研究白板 ${number}` };
+      else data.drafts[id] = { id, researchId, title: `研究文稿 ${number}`, body: '', evidenceIds: [], cardRefs: [] };
+    });
+    return id;
   },
   createCard(
     evidenceIds: string[],

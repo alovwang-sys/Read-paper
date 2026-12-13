@@ -2,3 +2,20 @@
 .card-order-heading { display: flex; align-items: flex-start; gap: 6px; }
 .card-order-heading .library-card-title { flex: 1; min-width: 0; }
 .card-order-heading .resource-order-trigger { margin: -2px -6px 0 0; }
+
+.research-card-grid .library-card { min-width: 0; padding: 17px; border-color: var(--hairline); border-radius: 11px; }
+.research-card-grid .library-card-title h3 { color: var(--ink-primary); font-weight: 600; font-size: 15px; overflow-wrap: anywhere; }
+.research-card-grid .library-card > p { color: var(--ink-secondary); line-height: 1.75; font-size: 13px; overflow-wrap: anywhere; margin-bottom: 12px; }
+.research-card-grid .library-card-footer { margin-top: 10px; padding-top: 9px; flex-wrap: wrap; }
+.card-connections { display: grid; gap: 6px; min-width: 0; }
+.card-connections button { display: flex; align-items: center; gap: 5px; font-size: 12px; padding: 5px 7px; color: var(--accent); text-align: left; min-width: 0; max-width: 100%; border-radius: 5px; }
+.card-connections button:hover { text-decoration: underline; }
+.card-connections svg, .card-connections small { flex: none; }
+.card-connections span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.card-source-jump { background: var(--accent-soft); }
+.card-source-jump small { margin-left: auto; font-size: 11px; }
+.card-used-in { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.card-used-in button { color: #57677c; background: #f2f5f9; font-size: 11px; }
+@container workspace-pane (max-width: 610px) {
+  .workspace-pane-group .research-card-grid { grid-template-columns: minmax(0, 1fr); }
+}

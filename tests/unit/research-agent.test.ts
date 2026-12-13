@@ -7,7 +7,7 @@ import { drawingSnapshotContent } from '../../src/domain/drawing-question';
 import type { ResearchAgentArtifact, ResearchAgentEvent, ResearchAgentSource, ResearchLiteratureSearch } from '../../src/domain/research-agent';
 import type { AIRequest, ChatImageAttachment, Draft } from '../../src/domain/types';
 import { loadPdfDocument } from '../../src/services/pdf';
-import { anchoredConversations, applyResearchSuggestion, carryToConversation, promoteDiscussion, researchConversationLists, routeResearchDraft, changeResearchAgent, createResearchConversation, DEFAULT_IMAGE_PROMPT, openResearchConversation, clearResearchFocus, collectResearchSources, focusResearchResource, keepResearchDraft, stopResearchRun, streamResearchRun, submitResearchRun, undoResearchSuggestion, validateResearchArtifact } from '../../src/services/research-agent';
+import { prepareResearchQuestion, anchoredConversations, applyResearchSuggestion, carryToConversation, promoteDiscussion, researchConversationLists, routeResearchDraft, changeResearchAgent, createResearchConversation, DEFAULT_IMAGE_PROMPT, openResearchConversation, clearResearchFocus, collectResearchSources, focusResearchResource, keepResearchDraft, stopResearchRun, streamResearchRun, submitResearchRun, undoResearchSuggestion, validateResearchArtifact } from '../../src/services/research-agent';
 import { workspace } from '../../src/services/workspace';
 
 vi.mock('../../src/data/storage', () => ({ loadWorkspace: vi.fn(), saveWorkspace: vi.fn(), saveMigrationBackup: vi.fn(), getAsset: vi.fn(), putAsset: vi.fn(), contentHash: vi.fn() }));
@@ -831,5 +831,64 @@ describe('讨论升级与带入会话', () => {
     const fresh = routeResearchDraft(researchId, 'new');
     expect(state().conversations[fresh].carried?.map(item => item.id)).toEqual(['discussion:card-answer']);
     expect(state().conversations[conversationId].carried).toBeUndefined();
+  });
+});
+
+describe('研究对话发送范围与预填', () => {
+  it('提前选择材料后，只读已选 PDF，失败重试沿用原选择，不改变下一问', async () => {
+    workspace.updateData(data => {
+      data.researches[researchId].documentIds.push('paper-b');
+      data.conversations[conversationId].sourceDocumentIds = ['paper-b'];
+    });
+    const failed = mockRun([{ type: 'error', error: '受控中断' }]);
+    vi.stubGlobal('fetch', failed);
+    const first = await submitResearchRun(researchId, '整理研究资料');
+    expect(state().requests[first].researchRun?.sourceDocumentIds).toEqual(['paper-b']);
+    workspace.updateData(data => { data.conversations[conversationId].sourceDocumentIds = ['paper-a']; });
+    const retry = mockRun([{ type: 'delta', text: '仅使用 B' }, { ...done, readPages: [] }]);
+    vi.stubGlobal('fetch', retry);
+    const id = await submitResearchRun(researchId, '整理研究资料', first);
+    expect(state().requests[id].status).toBe('done');
+    const [, init] = retry.mock.calls.find(call => String(call[0]).endsWith('/run')) as unknown as [string, RequestInit];
+    expect(JSON.parse(String(init.body)).sources.map((source: { id: string }) => source.id)).toEqual(['paper-b']);
+    expect(vi.mocked(loadPdfDocument).mock.calls.map(call => call[0].id)).toEqual(['paper-b', 'paper-b']);
+    expect(state().conversations[conversationId].sourceDocumentIds).toEqual(['paper-a']);
+  });
+  it('旧请求没有快照时使用当前明确选择，空范围重试不读取默认文献', async () => {
+    vi.stubGlobal('fetch', mockRun([{ type: 'error', error: '受控中断' }]));
+    const first = await submitResearchRun(researchId, '整理研究资料');
+    workspace.updateData(data => {
+      delete data.requests[first].researchRun!.sourceDocumentIds;
+      data.conversations[conversationId].sourceDocumentIds = [];
+    });
+    vi.mocked(loadPdfDocument).mockClear();
+    const id = await submitResearchRun(researchId, '整理研究资料', first);
+    expect(state().requests[id].researchRun?.sourceDocumentIds).toEqual([]);
+    expect(loadPdfDocument).not.toHaveBeenCalled();
+  });
+  it('空选择不读取论文，越界、移出与未选中的追问对象不能暗中扩大范围', async () => {
+    const empty = await collectResearchSources(state(), researchId, new AbortController().signal, undefined, undefined, []);
+    expect(empty.sources).toEqual([]);
+    expect(loadPdfDocument).not.toHaveBeenCalled();
+    workspace.updateData(data => { data.conversations[conversationId].sourceDocumentIds = ['paper-b']; });
+    await expect(submitResearchRun(researchId, '整理研究资料')).rejects.toThrow(/移出或缺失/);
+    workspace.updateData(data => { data.conversations[conversationId].sourceDocumentIds = []; });
+    focusResearchResource(researchId, { kind: 'document', id: 'paper-a' });
+    await expect(submitResearchRun(researchId, '整理研究资料')).rejects.toThrow(/未勾选/);
+    expect(state().conversations[conversationId].input).toBe('整理研究资料');
+    expect(state().requests).toEqual({});
+  });
+  it('快捷问题不提交、不替换原输入，切换研究后仍保留原问题和独立范围', () => {
+    const id = prepareResearchQuestion(researchId, '概括本篇', { kind: 'document', id: 'paper-a' });
+    expect(id).not.toBe(conversationId);
+    expect(state().conversations[conversationId].input).toBe('整理研究资料');
+    expect(state().conversations[id]).toMatchObject({ input: '概括本篇', sourceDocumentIds: ['paper-a'], requestIds: [] });
+    expect(state().sessions[researchId].panel).toMatchObject({ mode: 'ai', open: true, aiView: 'chat' });
+    workspace.switchResearch('research-b');
+    expect(() => prepareResearchQuestion(researchId, '误操作')).toThrow(/对应的研究/);
+    workspace.switchResearch(researchId);
+    expect(workspace.getActiveConversation().id).toBe(id);
+    const nextId = routeResearchDraft(researchId, 'new');
+    expect(state().conversations[nextId].sourceDocumentIds).toEqual(['paper-a']);
   });
 });

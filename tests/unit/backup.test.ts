@@ -75,6 +75,18 @@ function boardResearchFixture(data: WorkspaceData) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('完整工作区备份', () => {
+  it('恢复研究成果标签时保留当前项目及旧工作区', async () => {
+    const { data, assets } = await fixture();
+    const session = data.sessions['research-a'];
+    session.active = { kind: 'researchView', id: 'outputs' };
+    session.researchView = 'outputs';
+    ensurePaneLayout(session, 'research-a');
+    const { data: restored } = await readWorkspaceBackup(await createWorkspaceBackup(data, assets));
+    expect(restored.sessions['research-a'].active).toEqual(session.active);
+    expect(restored.sessions['research-a'].researchView).toBe('outputs');
+    expect(restored.sessions['research-b'].active).toEqual(data.sessions['research-b'].active);
+  });
+
   it('局部问题、焦点、分类型材料、检索记录和两类草稿经 ZIP 完整保留，摘要不要求 PDF 资产', async () => {
     const { data, assets } = await fixture();
     const { conversation } = boardResearchFixture(data);

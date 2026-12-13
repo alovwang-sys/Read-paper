@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import {
   ArrowLeft,
+  ArrowUpRight,
   BookOpen,
   ChevronDown,
   KeyRound,
@@ -17,7 +18,6 @@ import type { ReaderTarget, Research, WorkspaceViewRef } from '../domain/types';
 import { getActiveConversation, resourceTitle, scopeKey, useWorkspace } from '../services/workspace';
 import {
   createResearchConversation,
-  discussionAnchor,
   isResearchConversation,
   researchConversationLists,
 } from '../services/research-agent';
@@ -28,6 +28,8 @@ import {
   RenameConversationButton,
 } from '../features/ai/ConversationManagement';
 import { ResearchAgentDock, ResearchAgentHome } from '../features/workbench/ResearchAgentWorkbench';
+import { CardConnections } from '../features/cards/CardConnections';
+import { cardUses } from '../domain/knowledge-search';
 import { EvidenceList } from '../features/evidence/EvidenceList';
 import { FindEvidencePanel, TraceChain } from '../features/evidence/KnowledgePanel';
 
@@ -66,10 +68,11 @@ export function CompanionAIConversation({
   const [picker, setPicker] = useState(false);
   const [query, setQuery] = useState('');
   const wrap = useRef<HTMLDivElement>(null);
-  const researchChat =
+  const aiView = data.sessions[researchId]?.panel.aiView;
+  const researchChat = aiView !== 'draft' && aiView !== 'source' && (
     !current ||
     (isResearchConversation(data, current) &&
-      ['codex', 'model', 'opencode'].includes(current.connectionId ?? 'model'));
+      ['codex', 'model', 'opencode'].includes(current.connectionId ?? 'model')));
 
   useEffect(() => {
     setPicker(false);
@@ -190,7 +193,7 @@ export function CompanionAIConversation({
                   {item.title?.trim() || '新对话'}
                 </button>
               ))}
-              {discussions.length > 0 && <p className="conversation-picker-section">划词讨论</p>}
+              {discussions.length > 0 && <p className="conversation-picker-section">原文与卡片讨论</p>}
               {discussions.flatMap((group) =>
                 group.items.map(({ conversation, label }) => (
                   <button
@@ -202,7 +205,6 @@ export function CompanionAIConversation({
                     onClick={() => select(conversation.id)}
                   >
                     {group.label} · {label}
-                    {discussionAnchor(conversation) ? '' : ''}
                   </button>
                 )),
               )}
@@ -219,7 +221,7 @@ export function CompanionAIConversation({
       <div className="conversation-host-body companion-ai-body">
         {researchChat ? (
           <>
-            <ResearchAgentHome researchId={researchId} />
+            <ResearchAgentHome researchId={researchId} onExitFullscreen={fullscreen ? onToggleFullscreen : undefined} />
             <ResearchAgentDock researchId={researchId} />
           </>
         ) : (
@@ -258,7 +260,9 @@ export function CompanionPanel({
   const filterByDoc = scopeFilter === 'document' && !!currentDoc;
   const lower = query.trim().toLocaleLowerCase();
 
-  const cardIds = research ? research.cardIds : Object.keys(data.cards);
+  const showCards = mode === 'notes' && notesTab === 'cards';
+  const uses = research && showCards ? cardUses(data, research.id) : undefined;
+  const cardIds = showCards ? research?.cardIds ?? Object.keys(data.cards) : [];
   const filteredCards = cardIds
     .map((id) => data.cards[id])
     .filter(Boolean)
@@ -268,10 +272,10 @@ export function CompanionPanel({
         (!lower || `${card.title}\n${card.body}`.toLocaleLowerCase().includes(lower)),
     );
 
-  const filteredEvidenceIds = Object.values(data.evidence)
+  const filteredEvidenceIds = mode !== 'notes' || notesTab !== 'excerpts' ? [] : Object.values(data.evidence)
     .filter(
       (item) =>
-        !item.contextOnly &&
+        !item.contextOnly && !item.dismissed &&
         (!research || research.documentIds.includes(item.documentId)) &&
         (!research || !item.researchId || item.researchId === research.id) &&
         (!filterByDoc || item.documentId === activeDocumentId) &&
@@ -285,6 +289,7 @@ export function CompanionPanel({
   function clearInspectorDetail() {
     actions.updateData((next) => {
       const panel = next.sessions[scopeKey(next.scope)].panel;
+      panel.history = [];
       panel.ref = undefined;
       panel.anchor = undefined;
       panel.findEvidenceFor = undefined;
@@ -353,7 +358,10 @@ export function CompanionPanel({
             type="button"
             role="tab"
             aria-selected={mode === 'notes'}
-            onClick={() => onSelectMode('notes')}
+            onClick={() => {
+              if (showingDetail) clearInspectorDetail();
+              onSelectMode('notes');
+            }}
           >
             <Layers size={14} />
             <span>笔记</span>
@@ -384,18 +392,14 @@ export function CompanionPanel({
         ) : showingDetail ? (
           <div className="companion-detail-view">
             <div className="companion-detail-bar">
-              <button
-                type="button"
-                className="text-button"
-                onClick={() => {
-                  if (session.panel.history.length) actions.back('inspector');
-                  else clearInspectorDetail();
-                }}
-              >
-                <ArrowLeft size={14} />
-                <span>返回笔记</span>
-              </button>
-              {session.panel.ref && (
+              <div className="button-row">
+                {!session.panel.findEvidenceFor && !session.panel.citation && session.panel.history.length > 0 && (
+                  <button type="button" className="icon-button" aria-label="返回上一步" title="返回上一步"
+                    onClick={() => actions.back('inspector')}><ArrowLeft size={14} /></button>
+                )}
+                <button type="button" className="text-button" onClick={clearInspectorDetail}>返回笔记</button>
+              </div>
+              {session.panel.ref && !session.panel.findEvidenceFor && !session.panel.citation && (
                 <button
                   type="button"
                   className="text-button"
@@ -443,14 +447,19 @@ export function CompanionPanel({
                 </button>
               </div>
               {research && (
-                <button
-                  type="button"
-                  className="companion-new-card-btn"
-                  onClick={createQuickCard}
-                >
-                  <Plus size={13} />
-                  <span>新卡片</span>
-                </button>
+                <div className="companion-notes-actions">
+                  {notesTab === 'cards' && (
+                    <button type="button" className="companion-new-card-btn" onClick={createQuickCard}>
+                      <Plus size={13} />新卡片
+                    </button>
+                  )}
+                  <button type="button" className="text-button" onClick={() => {
+                    actions.openResearchView(research.id, notesTab);
+                    if (window.matchMedia('(max-width: 1023px)').matches) onClose();
+                  }}>
+                    {notesTab === 'cards' ? '全部卡片' : '全部摘录'}<ArrowUpRight size={13}/>
+                  </button>
+                </div>
               )}
             </div>
 
@@ -489,10 +498,11 @@ export function CompanionPanel({
                 filteredCards.length > 0 ? (
                   <div className="companion-card-list">
                     {filteredCards.map((card) => (
+                      <article key={card.id} className="companion-card-item">
                       <button
                         type="button"
-                        key={card.id}
-                        className="companion-card-item"
+                        className="companion-card-edit"
+                        aria-label={`编辑卡片：${card.title}`}
                         onClick={() =>
                           actions.openResource(
                             { kind: 'card', id: card.id },
@@ -509,8 +519,11 @@ export function CompanionPanel({
                               ? `${card.evidenceIds.length} 处原文依据`
                               : '自由笔记'}
                           </span>
+                          {card.needsReview && <em>待核查</em>}
                         </small>
                       </button>
+                      <CardConnections card={card} uses={uses?.get(card.id)}/>
+                      </article>
                     ))}
                   </div>
                 ) : (
@@ -520,7 +533,7 @@ export function CompanionPanel({
                   </div>
                 )
               ) : (
-                <EvidenceList
+                query && !filteredEvidenceIds.length ? <p className="search-no-results">没有匹配的摘录</p> : <EvidenceList
                   evidenceIds={filteredEvidenceIds}
                   documentId={filterByDoc ? activeDocumentId : undefined}
                   target="main"

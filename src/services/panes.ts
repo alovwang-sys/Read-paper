@@ -1,3 +1,4 @@
+import { isResearchViewId } from '../domain/types';
 import { hasFullText } from '../domain/knowledge';
 import type { PaneGroup, PaneNode, ReaderTarget, ReadingPosition, ResourceRef, Session, WorkspaceData, WorkspaceLayout, WorkspaceTab, WorkspaceViewRef } from '../domain/types';
 
@@ -114,7 +115,7 @@ export function validatePaneLayout(data: WorkspaceData, key: string) {
       }
       if (!isResourceView(ref)) {
         if (tab.anchor !== undefined || tab.reading !== undefined || tab.documentInfo !== undefined || tab.boardViewport !== undefined) return fail();
-        if (ref.kind === 'researchView' ? key === 'library' || !data.researches[key] || !['home','sources','excerpts','cards','boards','drafts'].includes(ref.id) : ref.kind === 'collection' ? key !== 'library' || !['documents','cards'].includes(ref.id) : ref.kind === 'sourcePreview' ? !id(ref.id) : true) return fail();
+        if (ref.kind === 'researchView' ? key === 'library' || !data.researches[key] || !isResearchViewId(ref.id) : ref.kind === 'collection' ? key !== 'library' || !['documents','cards'].includes(ref.id) : ref.kind === 'sourcePreview' ? !id(ref.id) : true) return fail();
         if (ref.kind === 'sourcePreview') {
           const preview = tab.preview;
           if (!object(preview) || !object(preview.candidate) || typeof preview.candidate.title !== 'string' || !['paper', 'web'].includes(preview.candidate.kind as string)) return fail();
