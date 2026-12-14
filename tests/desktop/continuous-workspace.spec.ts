@@ -1,12 +1,12 @@
 import { expect, test, _electron, type ElectronApplication, type Page } from '@playwright/test';
 import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { listPackage } from '@electron/asar';
+import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
-import { controlledSeed, inline, installControlledServices, main, paperTitle, primaryId, readData, saved, selectPassage, selectionMenu } from '../../docs/verification/continuous-workspace/harness';
+import { composer, controlledSeed, inline, installControlledServices, main, openSeedPaper, paperTitle, primaryId, readData, saved, selectPassage, selectionMenu } from '../../docs/verification/continuous-workspace/harness';
 
 const evidence = 'test-results-desktop/workspace';
 const chat = (page: Page) => page.getByRole('complementary', { name: '伴读面板' });
-const composer = (page: Page) => page.getByRole('textbox', { name: '研究目标', exact: true });
 async function screenshot(page: Page, file: string) {
   await saved(page);
   await page.screenshot({ path: `${evidence}/${file}` });
@@ -15,6 +15,13 @@ async function screenshot(page: Page, file: string) {
 const root = resolve(`out/Papertrail-${process.platform}-${process.arch}`);
 const executablePath = process.env.PAPERTRAIL_EXECUTABLE || (process.platform === 'darwin'
   ? join(root, 'Papertrail.app/Contents/MacOS/Papertrail') : join(root, 'Papertrail.exe'));
+
+test('安装包包含完整的研究服务，排除密钥、工作区配置和测试文件', () => {
+  const asar = resolve(dirname(executablePath), process.platform === 'darwin' ? '../Resources/app.asar' : 'resources/app.asar');
+  const entries = listPackage(asar, { isPack: false }).map(entry => entry.replaceAll('\\', '/'));
+  expect(entries).toEqual(expect.arrayContaining(['/server/research-mcp.mjs', '/server/opencode-runtime.mjs', '/dist/index.html']));
+  expect(entries.filter(name => /(?:^|\/)(?:\.env[^/]*|\.git|tests|docs)(?:$|\/)|\.(?:p12|pfx)$|\.(?:test|spec)\.mjs$/.test(name))).toEqual([]);
+});
 
 async function fixture() {
   const directory = await mkdtemp(join(tmpdir(), 'papertrail-continuous-desktop-'));
@@ -33,15 +40,11 @@ async function fixture() {
     async launch(initialize = true, seed?: ReturnType<typeof controlledSeed>) {
       app = await _electron.launch({ executablePath, env, timeout: 60_000 });
       const page = await app.firstWindow();
-      seed ??= controlledSeed();
-      Object.assign(seed.sessions['research-a'].panel, { open: true, mode: 'ai', aiView: 'chat' });
       const controlled = await installControlledServices(page, { initialize, seed }); runs.push(controlled);
       await page.setViewportSize({ width: 1440, height: 900 });
-      await page.reload(); await expect(main(page).locator('.pdf-text-layer span').filter({ hasText: 'This self-authored fixture describes' }).first()).toBeVisible();
-      await expect(main(page).locator('.pdf-page-loading')).toHaveCount(0);
+      await page.reload();
+      await openSeedPaper(page);
       await expect(chat(page).getByRole('tab', { name: 'AI 伴读' })).toHaveAttribute('aria-selected', 'true');
-      await expect(composer(page)).toBeVisible();
-      await saved(page);
       expect(page.url()).toBe('papertrail://app/');
       expect(await app.evaluate(({ app }) => app.getPath('userData'))).toBe(userData);
       expect(await app.evaluate(({ app }) => app.getVersion())).toBe(JSON.parse(await readFile('package.json', 'utf8')).version);

@@ -11,7 +11,7 @@ export const primaryId = 'conversation-research-a';
 export const secondaryId = 'continuous-secondary';
 export const paperTitle = 'Adaptive Retrieval: Evidence & Reliability';
 export const main = (page: Page) => page.getByRole('main', { name: '主工作区' });
-export const chat = (page: Page) => page.getByRole('region', { name: '当前会话', exact: true });
+export const chat = (page: Page) => page.locator('.companion-ai-wrap');
 export const composer = (page: Page) => chat(page).getByRole('textbox', { name: '研究目标', exact: true });
 export const saved = (page: Page) => expect(page.getByTestId('save-status')).toHaveAttribute('data-status', 'saved');
 export const selectionMenu = (page: Page) => page.getByLabel('原文选区操作', { exact: true });
@@ -25,7 +25,7 @@ export function controlledSeed() {
   session.active = { kind: 'document', id: 'paper-a' };
   session.openItems = [{ kind: 'document', id: 'paper-a' }];
   session.activeConversationId = primaryId;
-  session.agentChat = { mode: 'side' };
+  Object.assign(session.panel, { open: true, mode: 'ai', aiView: 'chat' });
   seed.conversations[primaryId] = { ...seed.conversations[primaryId], title: '条件比较 A', connectionId: 'codex', input: '' };
   const now = new Date().toISOString();
   seed.conversations[secondaryId] = { id: secondaryId, researchId: 'research-a', title: '补查证据 B',
