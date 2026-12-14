@@ -29,7 +29,8 @@ concurrency:
 jobs:
   checks:
     name: Checks
-    runs-on: ubuntu-24.04
+    # Keep the complete preview suite on a supported target OS. PRs and main still use Ubuntu.
+    runs-on: ${{ inputs.release_tag == 'v0.1.20' && 'macos-15' || 'ubuntu-24.04' }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
