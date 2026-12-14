@@ -54,6 +54,7 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       source_ref: ${{ needs.verify.outputs.sha }}
+      release_tag: ${{ needs.verify.outputs.tag }}
       artifact_prefix: desktop-release
 
   draft:
