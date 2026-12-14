@@ -27,7 +27,7 @@ export function extractSourceLinks(text: string): SourceCandidate[] {
   const withoutCode = text.replace(/```[\s\S]*?```/g, '').replace(/`[^`\n]*`/g, '');
   const rest = withoutCode.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s]+?)(?:\s+"[^"\n]*")?\)(?=[\s.,;:!?，。；：！？、]|$)/g, (_all, title: string, url: string) => { add(url, title); return ''; });
   for (const match of rest.matchAll(/https?:\/\/[^\s<>"\[\]，。；]+/g)) add(match[0].replace(/[.,;!?)]+$/, ''));
-  for (const match of rest.matchAll(/\b(?:doi:\s*)(10\.\d{4,9}\/[^\s<>，。；]+)/gi)) add(match[1].replace(/[.,;]+$/, ''));
+  for (const match of rest.matchAll(/\b(?:doi:\s*)(10\.\d{4,9}\/[^\s<>()[\]，。；]+)/gi)) add(match[1].replace(/[.,;)]+$/, ''));
   for (const match of rest.matchAll(/\barxiv:\s*((?:\d{4}\.\d{4,5}|[a-z-]+\/[0-9]{7})(?:v\d+)?)/gi)) add(`arxiv:${match[1]}`);
   return links;
 }

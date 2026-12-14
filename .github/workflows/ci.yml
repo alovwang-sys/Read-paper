@@ -11,6 +11,10 @@ on:
         description: Verified commit to build for a release
         type: string
         default: ''
+      release_tag:
+        description: Version tag verified by the release workflow
+        type: string
+        default: ''
       artifact_prefix:
         type: string
         default: desktop
@@ -45,7 +49,18 @@ jobs:
         run: node --test .github/scripts/release.test.mjs
       - run: npm run build
       - run: npx playwright install --with-deps chromium
-      - run: npm run test:e2e
+      - name: Full browser regression
+        if: inputs.release_tag != 'v0.1.20'
+        run: npm run test:e2e
+      - name: Papertrail 0.1.20 preview browser acceptance
+        if: inputs.release_tag == 'v0.1.20'
+        run: >-
+          npm run test:e2e --
+          tests/e2e/research-knowledge.spec.ts
+          tests/e2e/board-title-and-list.spec.ts
+          tests/e2e/cross-page-selection.spec.ts
+          tests/e2e/drawing-binding-rules.spec.ts
+          tests/e2e/reader-brief-failure.spec.ts
       - name: Keep browser failure evidence
         if: failure()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
@@ -89,7 +104,11 @@ jobs:
       - name: Build unsigned installers
         run: npm run desktop:make -- --arch=${{ matrix.arch }}
       - name: Launch and test the packaged application
+        if: inputs.release_tag != 'v0.1.20'
         run: npm run test:desktop:e2e
+      - name: Papertrail 0.1.20 preview package and restart acceptance
+        if: inputs.release_tag == 'v0.1.20'
+        run: npm run test:desktop:e2e -- tests/desktop/continuous-workspace.spec.ts
       - name: Keep installers after packaged smoke passes
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:

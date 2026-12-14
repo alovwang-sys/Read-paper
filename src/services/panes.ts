@@ -1,3 +1,4 @@
+import { isResearchViewId } from '../domain/types';
 import { hasFullText } from '../domain/knowledge';
 import type { PaneGroup, PaneNode, ReaderTarget, ReadingPosition, ResourceRef, Session, WorkspaceData, WorkspaceLayout, WorkspaceTab, WorkspaceViewRef } from '../domain/types';
 
@@ -110,11 +111,11 @@ export function validatePaneLayout(data: WorkspaceData, key: string) {
       if (tab.viewState !== undefined && (!object(tab.viewState) || Object.keys(tab.viewState).length > 100 || Object.entries(tab.viewState).some(([key, v]) => key.length > 100 || !['string', 'number', 'boolean'].includes(typeof v) || typeof v === 'number' && !Number.isFinite(v) || typeof v === 'string' && v.length > 10000))) return fail();
       if (tab.boardViewport !== undefined) {
         const v = tab.boardViewport;
-        if (ref.kind !== 'board' || !object(v) || ![v.x, v.y, v.scale].every(n => typeof n === 'number' && Number.isFinite(n)) || (v.scale as number) <= 0 || (v.scale as number) > 10) return fail();
+        if ((ref.kind !== 'board' && !(ref.kind === 'draft' && data.drafts[ref.id]?.canvas)) || !object(v) || ![v.x, v.y, v.scale].every(n => typeof n === 'number' && Number.isFinite(n)) || (v.scale as number) <= 0 || (v.scale as number) > 10) return fail();
       }
       if (!isResourceView(ref)) {
         if (tab.anchor !== undefined || tab.reading !== undefined || tab.documentInfo !== undefined || tab.boardViewport !== undefined) return fail();
-        if (ref.kind === 'researchView' ? key === 'library' || !data.researches[key] || !['home','sources','excerpts','cards','boards','drafts'].includes(ref.id) : ref.kind === 'collection' ? key !== 'library' || !['documents','cards'].includes(ref.id) : ref.kind === 'sourcePreview' ? !id(ref.id) : true) return fail();
+        if (ref.kind === 'researchView' ? key === 'library' || !data.researches[key] || !isResearchViewId(ref.id) : ref.kind === 'collection' ? key !== 'library' || !['documents','cards'].includes(ref.id) : ref.kind === 'sourcePreview' ? !id(ref.id) : true) return fail();
         if (ref.kind === 'sourcePreview') {
           const preview = tab.preview;
           if (!object(preview) || !object(preview.candidate) || typeof preview.candidate.title !== 'string' || !['paper', 'web'].includes(preview.candidate.kind as string)) return fail();

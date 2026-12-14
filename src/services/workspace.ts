@@ -1,3 +1,7 @@
+import { draftForBoard, makeBlock, outputMate, outputTitle, syncOutputs } from '../domain/output';
+import { researchViewTitles } from '../domain/types';
+import { validateTextAnchor } from '../domain/reader-context';
+import { evidenceGroup, findEvidenceSelection, type EvidenceFragment } from '../domain/evidence';
 import { useContext, useMemo, useState, useSyncExternalStore, type Dispatch, type SetStateAction } from 'react';
 import { PaneContext } from './pane-context';
 import { createSeed, emptySession } from '../data/seed';
@@ -71,6 +75,10 @@ function activateTab(session: Session, pane: import('../domain/types').PaneGroup
 }
 function openPaneView(session: Session, ref: WorkspaceViewRef, options: { anchor?: ResourceAnchor; paneId?: string; split?: PaneSide; viewId?: string; preview?: WorkspaceTab['preview']; reading?: ReadingPosition } = {}) {
   const layout = ensurePaneLayout(session);
+  if (session.panel.mainChat) {
+    delete session.panel.mainChat;
+    if (session.panel.mode === 'ai') session.panel.open = true;
+  }
   const pane = paneGroups(layout.root).find(pane => pane.id === (options.paneId ?? (options.viewId ? findPaneTab(layout, options.viewId)?.pane.id : undefined) ?? layout.focusedPaneId));
   if (!pane) throw new Error('原窗格已关闭，请重新打开。');
   const anchor = options.anchor;
@@ -95,7 +103,11 @@ function structure(layout?: WorkspaceLayout): string {
 }
 function rememberLayoutUndo(key: string, before: WorkspaceLayout) { layoutUndo.set(key, before); emit(); }
 export function resourceTitle(data: WorkspaceData, ref: WorkspaceViewRef) {
-  if (ref.kind === 'researchView') return ({ home: '研究主页', sources: '资料', excerpts: '摘录', cards: '卡片', boards: '白板', drafts: '文稿' })[ref.id];
+  if (ref.kind === 'researchView') return researchViewTitles[ref.id];
+  if (ref.kind === 'draft' || ref.kind === 'board') {
+    const draft = ref.kind === 'draft' ? data.drafts[ref.id] : draftForBoard(data, ref.id);
+    if (draft) return outputTitle(draft);
+  }
   if (ref.kind === 'collection') return ref.id === 'cards' ? '资料库 · 卡片' : '资料库';
   if (ref.kind === 'sourcePreview') return Object.values(data.sessions).flatMap(s => s.layout ? paneGroups(s.layout.root).flatMap(p => p.tabs) : []).find(t => sameRef(t.ref, ref))?.preview?.candidate.title ?? '来源预览';
   const entities =
@@ -173,11 +185,19 @@ function validRegion(region?: RegionSource) {
     x >= 0 && y >= 0 && width > 0 && height > 0 && x + width <= 1.00001 && y + height <= 1.00001 &&
     region.width > 0 && region.height > 0 && region.rotation % 90 === 0;
 }
+function fallbackConversation(data: WorkspaceData, researchId: string, parentId?: string) {
+  const parent = parentId && data.conversations[parentId];
+  if (parent && parent.researchId === researchId && !parent.archived && !parent.deletedAt) return parent;
+  return Object.values(data.conversations)
+    .filter(c => c.researchId === researchId && !c.archived && !c.deletedAt && c.origin?.kind !== 'aside' &&
+      (!c.inlineSource || c.inlineSource.promoted) && (!c.anchor || c.promoted))
+    .sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))[0];
+}
 export function getActiveConversation(data: WorkspaceData, researchId: string): Conversation | undefined {
   const id = data.sessions[researchId]?.activeConversationId;
   const active = id ? data.conversations[id] : undefined;
-  return active && !active.archived && active.researchId === researchId ? active :
-    Object.values(data.conversations).find(c => c.researchId === researchId && !c.archived && (!c.inlineSource || c.inlineSource.promoted));
+  return active && !active.archived && !active.deletedAt && active.researchId === researchId ? active :
+    fallbackConversation(data, researchId);
 }
 export function linkCard(
   data: WorkspaceData,
@@ -295,7 +315,7 @@ export const workspace = {
       });
     }
   },
-  updateData(change: (data: WorkspaceData) => void, options?: { nativeHistoryRef?: string; nativeRunRef?: string; boardChange?: BoardChangeInfo }) {
+  updateData(change: (data: WorkspaceData) => void, options?: { editedOnCanvas?: string; nativeHistoryRef?: string; nativeRunRef?: string; boardChange?: BoardChangeInfo }) {
     if (restoring) throw new Error('正在恢复资料，请稍后再编辑。');
     if (!state.loaded || state.loadError)
       throw new Error('数据尚未成功加载，请重试加载后编辑');
@@ -329,6 +349,7 @@ export const workspace = {
       if (request.status !== 'generating' && next && next.body !== request.body && !nativeRefresh && !nativeRecovery && !nativeHistoryRecovery)
         throw new Error('原始问答不可改写，请编辑独立卡片草稿。');
     }
+    syncOutputs(state.data, data, options?.editedOnCanvas);
     recordBoardChanges(state.data, data, options?.boardChange);
     revision++;
     let journalError: string | undefined;
@@ -516,8 +537,9 @@ export const workspace = {
     }, { boardChange: { summary: '合并重复资料', documentMerge: { fromId: stubId, intoId } } });
     status({ selection: undefined });
   },
-  captureExcerpt(researchId: string, range: { documentId: string; pageIndex: number; quote: string }) {
-    const existing = Object.values(state.data.evidence).find(e => e.kind !== 'region' && e.researchId === researchId && e.documentId === range.documentId && e.pageIndex === range.pageIndex && e.quote === range.quote.trim());
+  captureExcerpt(researchId: string, range: { documentId: string; pageIndex: number; quote: string; textAnchor?: import('../domain/types').TextSourceAnchor }) {
+    if (range.textAnchor) validateTextAnchor(range.textAnchor);
+    const existing = Object.values(state.data.evidence).find(e => e.kind !== 'region' && e.researchId === researchId && e.documentId === range.documentId && e.pageIndex === range.pageIndex && e.quote === range.quote.trim() && (range.textAnchor ? e.textAnchor?.start === range.textAnchor.start && e.textAnchor?.end === range.textAnchor.end : !e.textAnchor));
     if (existing) {
       if (existing.contextOnly || existing.annotationHidden) workspace.updateData(data => { delete data.evidence[existing.id].contextOnly; delete data.evidence[existing.id].annotationHidden; });
       return existing.id;
@@ -530,19 +552,45 @@ export const workspace = {
     });
     return id;
   },
+  captureReaderSelection(researchId: string, fragments: EvidenceFragment[], options: { contextOnly?: boolean } = {}): string[] {
+    if (!Array.isArray(fragments) || !fragments.length || fragments.length > 2000) throw new Error('请选择有效的原文或区域。');
+    const ordered = [...fragments].sort((a, b) => a.pageIndex - b.pageIndex);
+    if (new Set(ordered.map(item => item.pageIndex)).size !== ordered.length || ordered.some(item => item.documentId !== ordered[0].documentId
+      || (item.kind ?? 'text') !== (ordered[0].kind ?? 'text') || typeof item.quote !== 'string')) throw new Error('一次选区只能包含同一论文中各页的文字或区域。');
+    for (const item of ordered) if (item.textAnchor) validateTextAnchor(item.textAnchor);
+    const existing = findEvidenceSelection(state.data, researchId, ordered);
+    const ids = existing?.map(item => item.id) ?? ordered.map(() => uid('evidence'));
+    const selectionGroupId = ordered.length > 1 ? uid('selection') : undefined;
+    workspace.updateData(data => {
+      const research = data.researches[researchId];
+      if (!research || !hasFullText(data.documents[ordered[0].documentId])) throw new Error('研究或原 PDF 已不存在。');
+      if (!research.documentIds.includes(ordered[0].documentId)) research.documentIds.push(ordered[0].documentId);
+      ordered.forEach((item, index) => {
+        if (!existing) data.evidence[ids[index]] = { ...structuredClone(item), id: ids[index], researchId, quote: item.quote.trim(), createdAt: new Date().toISOString(),
+          ...(selectionGroupId ? { selectionGroupId } : {}), ...(options.contextOnly ? { contextOnly: true } : {}) };
+        if (!options.contextOnly) { delete data.evidence[ids[index]].contextOnly; delete data.evidence[ids[index]].annotationHidden; }
+      });
+      validateEvidence(data, ids);
+    });
+    return ids;
+  },
   setExcerptMarked(evidenceId: string, marked: boolean) {
     workspace.updateData(data => {
       const evidence = data.evidence[evidenceId];
       if (!evidence) throw new Error('摘录不存在，请重新打开原文。');
-      if (marked) { delete evidence.annotationHidden; delete evidence.contextOnly; }
-      else { evidence.annotationHidden = true; clearEvidenceAnchors(data, evidenceId); }
+      for (const fragment of evidenceGroup(data, evidence)) {
+        if (marked) delete fragment.annotationHidden;
+        else { fragment.annotationHidden = true; clearEvidenceAnchors(data, fragment.id); }
+      }
     });
   },
   removeExcerpt(evidenceId: string) {
     workspace.updateData(data => {
-      if (Object.values(data.cards).some(c => c.evidenceIds.includes(evidenceId)) || Object.values(data.drafts).some(d => d.evidenceIds.includes(evidenceId) || d.cardRefs?.some(ref => ref.evidenceIds?.includes(evidenceId))) || Object.values(data.conversations).some(c => c.contextIds.includes(evidenceId) || c.inlineSource?.evidenceId === evidenceId) || Object.values(data.requests).some(r => r.context.some(c => c.evidenceId === evidenceId)) || Object.values(data.cardDrafts).some(d => d.evidenceIds.includes(evidenceId))) throw new Error('摘录已被引用，请先移除引用。');
-      clearEvidenceAnchors(data, evidenceId);
-      delete data.evidence[evidenceId];
+      const evidence = data.evidence[evidenceId];
+      if (!evidence) throw new Error('摘录不存在，请重新打开原文。');
+      const ids = evidenceGroup(data, evidence).map(item => item.id);
+      if (Object.values(data.cards).some(c => c.evidenceIds.some(id => ids.includes(id))) || Object.values(data.drafts).some(d => d.evidenceIds.some(id => ids.includes(id)) || d.cardRefs?.some(ref => ref.evidenceIds?.some(id => ids.includes(id)))) || Object.values(data.conversations).some(c => c.contextIds.some(id => ids.includes(id)) || ids.includes(c.inlineSource?.evidenceId ?? '') || c.inlineSource?.evidenceIds?.some(id => ids.includes(id))) || Object.values(data.requests).some(r => r.context.some(c => ids.includes(c.evidenceId))) || Object.values(data.cardDrafts).some(d => d.evidenceIds.some(id => ids.includes(id)))) throw new Error('摘录已被引用，请先移除引用。');
+      for (const id of ids) { clearEvidenceAnchors(data, id); delete data.evidence[id]; }
     });
   },
   attachEvidenceToCard(cardId: string, evidenceId: string) {
@@ -617,6 +665,32 @@ export const workspace = {
       if (options.target === 'main') {
         session.sourcePreview = undefined;
         session.documentInfoId = undefined;
+        const mate = outputMate(data, ref);
+        if (mate) {
+          const draft = data.drafts[ref.kind === 'draft' ? ref.id : mate.id];
+          const canvas = draft.canvas!;
+          canvas.view = ref.kind === 'board' ? 'board' : 'draft';
+          if (ref.kind === 'board' && !canvas.blocks.length && !draft.body && !data.boards[ref.id].drawing &&
+              !Object.values(data.placements).some(item => item.boardId === ref.id)) {
+            canvas.blocks.push(makeBlock(0, 32));
+          }
+          session.recentItems = session.recentItems?.filter(item => !sameRef(item, mate));
+          if (!options.split) {
+            const layout = ensurePaneLayout(session);
+            const paneId = options.paneId ?? (options.viewId ? findPaneTab(layout, options.viewId)?.pane.id : undefined) ?? layout.focusedPaneId;
+            const pane = paneGroups(layout.root).find(p => p.id === paneId);
+            const existing = pane?.tabs.find(t => sameRef(t.ref, mate) && (!options.viewId || t.id === options.viewId));
+            if (existing && (options.viewId || !pane?.tabs.some(t => sameRef(t.ref, ref)))) {
+              existing.ref = { ...ref };
+              existing.anchor = options.anchor && { ...options.anchor };
+              if (ref.kind === 'draft' && existing.viewState?.[`draft:${ref.id}:preview`])
+                existing.viewState[`draft:${ref.id}:preview`] = false;
+              if (ref.kind === 'board' && draft.canvas!.blocks.length)
+                (existing.viewState ??= {})[`board:${ref.id}:canvas`] = 'organize';
+              if (session.pinnedIds.includes(mate.id) && !session.pinnedIds.includes(ref.id)) session.pinnedIds.push(ref.id);
+            }
+          }
+        }
         if (JSON.stringify(session.active) !== JSON.stringify(ref))
           session.history.push(session.active);
         session.active = ref;
@@ -630,6 +704,8 @@ export const workspace = {
           ...session.panel,
           open: true,
           mode: 'cards',
+          findEvidenceFor: undefined,
+          citation: undefined,
           ref,
           anchor: options.anchor,
         };
@@ -737,12 +813,13 @@ export const workspace = {
       data.boards[boardId] = {
         id: boardId,
         researchId: id,
-        title: '证据与论证',
+        title: '未命名成果',
       };
       data.drafts[draftId] = {
         id: draftId,
         researchId: id,
-        title: '研究结论',
+        title: '',
+        canvas: { boardId, origin: 'draft', view: 'draft', blocks: [] },
         body: '',
         evidenceIds: [],
       };
@@ -790,8 +867,10 @@ export const workspace = {
     documentId: string;
     pageIndex: number;
     quote: string;
+    textAnchor?: import('../domain/types').TextSourceAnchor;
   }): string {
-    const existing = Object.values(state.data.evidence).find(e => e.kind !== 'region' && e.documentId === range.documentId && e.pageIndex === range.pageIndex && e.quote === range.quote.trim());
+    if (range.textAnchor) validateTextAnchor(range.textAnchor);
+    const existing = Object.values(state.data.evidence).find(e => e.kind !== 'region' && e.documentId === range.documentId && e.pageIndex === range.pageIndex && e.quote === range.quote.trim() && (range.textAnchor ? e.textAnchor?.start === range.textAnchor.start && e.textAnchor?.end === range.textAnchor.end : !e.textAnchor));
     if (existing) return existing.id;
     const id = uid('evidence');
     workspace.updateData((data) => {
@@ -832,26 +911,82 @@ export const workspace = {
     workspace.updateData(data => {
       const conversation = data.conversations[conversationId];
       if (!conversation || conversation.researchId !== researchId) throw new Error('会话不属于该研究。');
+      if (conversation.deletedAt) throw new Error('此会话已删除，请先从“已删除会话”恢复。');
       const last = conversation.requestIds.map(id => data.requests[id]).filter(Boolean).at(-1);
       conversation.connectionId ??= last?.connectionId ?? (last?.mode === 'demo' ? 'demo' : options?.surface === 'workbench' && !last ? 'codex' : 'model');
       data.sessions[researchId].activeConversationId = conversationId;
+      const anchor = conversation.anchor && !conversation.promoted ? conversation.anchor
+        : conversation.inlineSource && !conversation.inlineSource.promoted ? { kind: 'document', id: conversation.inlineSource.documentId } : undefined;
+      if (anchor) (data.sessions[researchId].discussionGroups ??= {})[anchor.kind === 'card' ? 'card' : `${anchor.kind}:${anchor.id}`] = true;
       data.sessions[researchId].panel.aiView = options?.surface === 'workbench' ? 'history' : 'chat';
       data.sessions[researchId].panel.aiMode = conversation.connectionId === 'demo' ? 'demo' : 'live';
     });
   },
   renameConversation(conversationId: string, title: string) {
     if (!title.trim()) throw new Error('会话名称不能为空。');
-    workspace.updateData(data => { data.conversations[conversationId].title = title.trim().slice(0, 120); });
+    const conversation = state.data.conversations[conversationId];
+    if (!conversation) throw new Error('会话不存在。');
+    if (conversation.deletedAt) throw new Error('此会话已删除，请先恢复后重命名。');
+    workspace.updateData(data => { Object.assign(data.conversations[conversationId], { title: title.trim().slice(0, 120), titleEdited: true }); });
+  },
+  renameBoard(boardId: string, title: string) {
+    const name = title.trim(), board = state.data.boards[boardId];
+    if (!name) throw new Error('白板名称不能为空。');
+    if (name.length > 160) throw new Error('白板名称最多 160 个字符。');
+    if (!board || !state.data.researches[board.researchId]) throw new Error('白板或所属研究不存在。');
+    workspace.updateData(data => {
+      data.boards[boardId].title = name;
+      const draft = draftForBoard(data, boardId);
+      if (draft) draft.title = name;
+    });
   },
   archiveConversation(conversationId: string, archived: boolean) {
     const conversation = state.data.conversations[conversationId];
     if (!conversation) throw new Error('会话不存在。');
+    if (conversation.deletedAt) throw new Error('此会话已删除，请先从“已删除会话”恢复。');
+    if (archived && (conversation.nativeState === 'busy' || conversation.requestIds.some(id => state.data.requests[id]?.status === 'generating')))
+      throw new Error('对话正在生成回复，请等它完成后再归档。');
     workspace.updateData(data => {
       data.conversations[conversationId].archived = archived;
       if (archived && data.sessions[conversation.researchId].activeConversationId === conversationId)
-        data.sessions[conversation.researchId].activeConversationId = Object.values(data.conversations).find(c => c.researchId === conversation.researchId && !c.archived && (!c.inlineSource || c.inlineSource.promoted))?.id;
+        data.sessions[conversation.researchId].activeConversationId = fallbackConversation(data, conversation.researchId,
+          conversation.origin && data.requests[conversation.origin.requestId]?.conversationId)?.id;
     });
-    if (archived && !getActiveConversation(state.data, conversation.researchId)) workspace.createConversation(conversation.researchId);
+    if (archived && !getActiveConversation(state.data, conversation.researchId)) {
+      const id = workspace.createConversation(conversation.researchId);
+      workspace.updateData(data => { data.conversations[id].connectionId = conversation.connectionId; });
+    }
+  },
+  deleteConversation(conversationId: string) {
+    const conversation = state.data.conversations[conversationId];
+    if (!conversation) throw new Error('会话不存在。');
+    if (conversation.deletedAt) return;
+    if (conversation.nativeState === 'busy' || conversation.requestIds.some(id => {
+      const request = state.data.requests[id];
+      return request?.status === 'generating' || request?.nativeRun?.managed && !['completed', 'failed', 'interrupted'].includes(request.nativeRun.state);
+    }) || Object.values(state.data.cardDrafts).some(draft => draft.conversationId === conversationId && draft.status === 'generating'))
+      throw new Error('此会话仍有任务进行中，请先停止并确认结束后再删除。');
+    workspace.updateData(data => {
+      const current = data.conversations[conversationId];
+      current.deletedAt = new Date().toISOString();
+      current.archived = true;
+      const session = data.sessions[current.researchId];
+      if (session.activeConversationId === conversationId) session.activeConversationId = undefined;
+      session.activeConversationId ??= getActiveConversation(data, current.researchId)?.id;
+    });
+    if (!getActiveConversation(state.data, conversation.researchId)) {
+      const id = workspace.createConversation(conversation.researchId);
+      workspace.updateData(data => { data.conversations[id].connectionId = conversation.connectionId; });
+    }
+  },
+  restoreDeletedConversation(conversationId: string) {
+    workspace.updateData(data => {
+      const conversation = data.conversations[conversationId];
+      if (!conversation) throw new Error('会话不存在。');
+      if (!conversation.deletedAt) return;
+      delete conversation.deletedAt;
+      conversation.archived = false;
+    });
   },
   openConversationSource(source: CardProvenance, returnRef?: ResourceRef) {
     workspace.updateData(data => {
@@ -862,6 +997,16 @@ export const workspace = {
       panel.conversationSource = structuredClone(source);
       panel.sourceReturnRef = returnRef;
     });
+  },
+  createWritingResource(researchId: string, kind: 'board' | 'draft') {
+    const id = uid(kind);
+    workspace.updateData(data => {
+      if (!data.researches[researchId]) throw new Error('研究不存在。');
+      const number = researchResourceIds(data, researchId, kind).length + 1;
+      if (kind === 'board') data.boards[id] = { id, researchId, title: `研究白板 ${number}` };
+      else data.drafts[id] = { id, researchId, title: '', body: '', evidenceIds: [], cardRefs: [] };
+    });
+    return id;
   },
   createCard(
     evidenceIds: string[],
@@ -888,9 +1033,19 @@ export const workspace = {
   setSelection(selection?: Selection) {
     status({ selection });
   },
+  showMainChat() {
+    workspace.updateData(data => {
+      if (data.scope.kind !== 'research') return;
+      const panel = data.sessions[data.scope.researchId].panel;
+      panel.mode = 'ai';
+      panel.open = false;
+      panel.mainChat = true;
+    });
+  },
   setPanel(mode: PanelMode, open = true) {
     workspace.updateData((data) => {
       const panel = data.sessions[scopeKey(data.scope)].panel;
+      delete panel.mainChat;
       panel.mode = mode;
       panel.open = open;
     });
@@ -1095,6 +1250,9 @@ export const workspace = {
         y: 80 + Math.floor(count / 3) * 270,
         group: '',
       };
+      const blocks = draftForBoard(data, boardId)?.canvas?.blocks ?? [];
+      while (blocks.some(b => Math.abs(b.x - placement.x) < 280 && b.y < placement.y + 260 && b.y + 180 > placement.y))
+        placement.y += 270;
       data.placements[id] = placement;
       if (board.layout === 'tree') {
         const items = Object.values(data.placements).filter(p => p.boardId === boardId);

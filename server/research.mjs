@@ -4,6 +4,7 @@ import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createCodexRuntime } from './codex-runtime.mjs';
+import { runPiResearch } from './pi-runtime.mjs';
 import { createResearchLiterature, RESEARCH_LITERATURE_TOOLS } from './research-literature.mjs';
 import { decodeImageDataURL, IMAGE_LIMITS, MAX_IMAGE_BODY_BYTES } from './images.mjs';
 
@@ -83,8 +84,21 @@ function validateDrawing(drawing) {
     || bytes.readUInt32BE(8) !== 13 || bytes.toString('ascii', 12, 16) !== 'IHDR' || bytes.readUInt32BE(16) !== image.width || bytes.readUInt32BE(20) !== image.height || sha256(bytes) !== image.hash) throw invalid('绘图图片校验失败，图片须小于 2MiB 且最长边不超过 2048px。');
 }
 
+// Answers carried in from other discussions: user-chosen data, never paper evidence.
+function validateMaterials(materials) {
+  if (!Array.isArray(materials) || materials.length > 10) throw invalid('带入的讨论结论最多 10 条。');
+  const ids = new Set();
+  for (const item of materials) {
+    if (!record(item) || !only(item, ['id', 'kind', 'title', 'text', 'version', 'resourceRef', 'derivedFrom']) || item.kind !== 'discussion' || !text(item.id, 500) || ids.has(item.id)
+      || !text(item.title, 2000) || !text(item.text, 20000) || !text(item.version, 200)
+      || item.resourceRef !== undefined && (!record(item.resourceRef) || !only(item.resourceRef, ['kind', 'id']) || !['card', 'board', 'document'].includes(item.resourceRef.kind) || !validId(item.resourceRef.id))
+      || item.derivedFrom !== undefined && (!record(item.derivedFrom) || !only(item.derivedFrom, ['sourceIds', 'requestIds']) || ![item.derivedFrom.sourceIds, item.derivedFrom.requestIds].every(list => Array.isArray(list) && list.length <= 1000 && list.every(value => text(value, 500))))) throw invalid('带入的讨论结论格式不正确。');
+    ids.add(item.id);
+  }
+}
+
 export function validateResearchInput(body) {
-  if (!record(body) || !only(body, ['requestId', 'researchId', 'connectionId', 'prompt', 'sources', 'history', 'focus', 'drawing', 'images'])
+  if (!record(body) || !only(body, ['requestId', 'researchId', 'connectionId', 'prompt', 'sources', 'history', 'focus', 'drawing', 'images', 'materials'])
     || !validId(body.requestId) || !validId(body.researchId) || !['codex', 'claude', 'opencode', 'model', 'demo'].includes(body.connectionId)
     || !text(body.prompt, 120000) || !Array.isArray(body.sources) || body.sources.length > 8 || !Array.isArray(body.history) || body.history.length > 4096) throw invalid('研究请求格式不正确。');
   let chars = 0;
@@ -118,8 +132,9 @@ export function validateResearchInput(body) {
     validateDrawing(body.drawing);
   }
   if (body.images !== undefined) validateImages(body.images);
+  if (body.materials !== undefined) validateMaterials(body.materials);
   if ((body.images?.length || 0) + (body.drawing?.mode === 'image' ? 1 : 0) > IMAGE_LIMITS.maxImages) throw invalid('每条消息最多附 4 张图片（含绘图选区）。');
-  const inputChars = JSON.stringify({ prompt: body.prompt.trim(), history: body.history, ...(body.focus ? { focus: body.focus } : {}), ...(body.drawing ? { drawing: body.drawing.snapshot } : {}), ...(body.images?.length ? { images: body.images.map(({ dataUrl, ...image }) => image) } : {}) }).length + 2048;
+  const inputChars = JSON.stringify({ prompt: body.prompt.trim(), history: body.history, ...(body.focus ? { focus: body.focus } : {}), ...(body.drawing ? { drawing: body.drawing.snapshot } : {}), ...(body.images?.length ? { images: body.images.map(({ dataUrl, ...image }) => image) } : {}), ...(body.materials?.length ? { materials: body.materials } : {}) }).length + 2048;
   if (inputChars > 120000) throw error(413, '本轮问题与历史超过 120,000 字符的输入预算，未发送或裁剪，请缩小范围或新建会话。');
   return structuredClone(body);
 }
@@ -129,6 +144,7 @@ export const RESEARCH_TOOLS = [
   ...RESEARCH_LITERATURE_TOOLS,
   { type: 'function', name: 'search_sources', description: '列出或按标题筛选本轮已授权论文的目录与可读页码。只返回题录，不视为已经阅读原文；不联网搜索。', inputSchema: schema({ query: { type: 'string', maxLength: 500 } }) },
   { type: 'function', name: 'read_page', description: '读取已授权论文的一页文字。pageIndex 从 0 开始；只能读取目录提供的页。引用前必须实际调用此工具。', inputSchema: { ...schema({ documentId: { type: 'string' }, pageIndex: { type: 'integer', minimum: 0 } }), required: ['documentId', 'pageIndex'] } },
+  { type: 'function', name: 'resolve_source', description: '按 DOI、arXiv 编号或公开学术链接解析论文题录、作者、年份、摘要和 PDF 地址。解析结果仅为公开题录，不等于已读 PDF 原文。', inputSchema: { ...schema({ identifierOrUrl: { type: 'string', maxLength: 1000 } }), required: ['identifierOrUrl'] } },
   { type: 'function', name: 'submit_result', description: '提交一份可编辑的研究成果草稿，每轮仅一次。citations 必须是本轮 read_page 实际读过的页面中的连续原文，hash 必须匹配；正文 [1] 对应 citations[0]。无依据时 citations=[] 并说明限制。普通短答无需调用。', inputSchema: {
     ...schema({ title: { type: 'string', maxLength: 200 }, body: { type: 'string', maxLength: 80000 }, citations: { type: 'array', maxItems: 16, items: {
       ...schema({ documentId: { type: 'string' }, documentHash: { type: 'string' }, pageIndex: { type: 'integer', minimum: 0 }, quote: { type: 'string', maxLength: 4000 } }), required: ['documentId', 'documentHash', 'pageIndex', 'quote'],
@@ -136,7 +152,7 @@ export const RESEARCH_TOOLS = [
   } },
 ];
 
-export function createResearchTools(input, { signal, onProgress = () => {}, searchLiterature } = {}) {
+export function createResearchTools(input, { signal, onProgress = () => {}, searchLiterature, resolveSource } = {}) {
   const literature = createResearchLiterature({ search: searchLiterature, signal, onSearch: search => onProgress({ type: 'literature', search }) });
   const read = new Map();
   let artifact;
@@ -168,6 +184,23 @@ export function createResearchTools(input, { signal, onProgress = () => {}, sear
           read.set(key, { documentId: source.id, pageIndex: page.pageIndex });
           onProgress({ type: 'progress', text: `已阅读《${source.title}》PDF 第 ${page.pageIndex + 1} 页`, toolName: name });
           return result(true, { documentId: source.id, documentHash: source.hash, title: source.title, pageIndex: page.pageIndex, text: page.text });
+        }
+        if (name === 'resolve_source') {
+          if (!resolveSource) throw invalid('当前服务未启用来源解析工具。');
+          if (!only(args, ['identifierOrUrl']) || !text(args.identifierOrUrl, 1000)) throw invalid('请提供有效的 DOI、arXiv 编号或链接。');
+          const resolved = await resolveSource(args.identifierOrUrl.trim(), signal);
+          onProgress({ type: 'progress', text: `已解析公开来源题录：${resolved.title || args.identifierOrUrl.trim()}`, toolName: name });
+          return result(true, {
+            title: resolved.title,
+            authors: resolved.authors,
+            year: resolved.year,
+            identifiers: resolved.identifiers,
+            abstract: resolved.abstract,
+            pdfUrl: resolved.pdfUrl,
+            metadataSource: resolved.metadataSource,
+            warning: resolved.warning,
+            notice: '公开题录信息；不等于已读 PDF 原文，不能直接生成页码引用。',
+          });
         }
         if (name !== 'submit_result') throw invalid('此工具未获授权。');
         if (artifact) throw invalid('本轮已经提交过成果，不能重复提交。');
@@ -216,8 +249,9 @@ async function readBody(req, signal) {
   try { return JSON.parse(new TextDecoder('utf8', { fatal: true }).decode(Buffer.concat(chunks))); } catch { throw invalid('请求不是有效 JSON。'); }
 }
 
-export function createResearchHandler({ env = process.env, runtimes, ports: allowedPorts, timeoutMs = 180000, searchLiterature } = {}) {
+export function createResearchHandler({ env = process.env, runtimes, ports: allowedPorts, timeoutMs = 180000, searchLiterature, resolveSource, getAIConfig, fetchImpl = fetch } = {}) {
   const codex = runtimes?.codex || createCodexRuntime({ env });
+  const opencode = runtimes?.opencode;
   const ports = new Set(allowedPorts || [Number(env.AI_PORT || 8787), Number(env.AI_APP_PORT || 5173), 5173, 5174, 4173]);
   const active = new Map();
   const reading = new Set();
@@ -256,12 +290,21 @@ export function createResearchHandler({ env = process.env, runtimes, ports: allo
         let probeTimer;
         try { state = await Promise.race([codex.probe({ images: true }), new Promise((_, reject) => { probeTimer = setTimeout(() => reject(new Error()), 22000); })]); }
         catch { state = { state: 'error' }; } finally { clearTimeout(probeTimer); }
+        let opencodeState = { state: 'missing' };
+        if (opencode) {
+          let ocTimer;
+          try { opencodeState = await Promise.race([opencode.probe({}), new Promise((_, reject) => { ocTimer = setTimeout(() => reject(new Error()), 15000); })]); }
+          catch { opencodeState = { state: 'error' }; } finally { clearTimeout(ocTimer); }
+        }
+        const piConfig = getAIConfig?.();
+        const piReady = Boolean(piConfig?.key);
+        const opencodeReady = opencodeState.state === 'ready';
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
         res.end(JSON.stringify({ connections: [
           { id: 'codex', research: state.state === 'ready', images: state.state === 'ready' && state.images === true, detail: state.state === 'ready' ? '使用已登录的本机 Codex，已接资料目录、逐页阅读与引用草稿工具。每轮使用隔离新会话。' + (state.images ? '当前模型支持图片附件与绘图选区。' : '当前模型图片能力尚未确认；可明确选择仅文字与结构。') : 'Codex 尚未就绪；请在设置中安装、登录或重新检测本机连接。' },
           { id: 'claude', research: false, images: false, detail: '原生文字会话仍可用；本版尚未接入应用研究工具。' },
-          { id: 'opencode', research: false, images: false, detail: '原生文字会话仍可用；本版尚未接入应用研究工具。' },
-          { id: 'model', research: false, images: false, detail: '保留原有模型直连问答；本版尚未接入应用研究工具。' },
+          { id: 'opencode', research: opencodeReady, images: false, detail: opencodeReady ? '使用本机 OpenCode，已通过隔离 MCP 接入资料目录、逐页阅读、文献检索与引用草稿工具，无需绑定本地目录。' : opencode ? (opencodeState.detail || 'OpenCode 尚未就绪；请检查本机 OpenCode 登录与模型选择。') : '原生文字会话仍可用；本版尚未接入应用研究工具。' },
+          { id: 'model', research: piReady, images: piReady && Boolean(piConfig?.images), detail: piReady ? `内置 Pi 研究助手（${piConfig.model}），已接资料目录、逐页阅读、文献检索、来源解析与引用草稿工具，无需绑定本地目录。` : '尚未配置 API Key；请在左下角「设置 · AI」填入密钥即可启用内置 Pi 研究助手。' },
           { id: 'demo', research: false, images: false, detail: '固定演示保留；不能执行真实研究。' },
         ] }));
         return true;
@@ -274,7 +317,16 @@ export function createResearchHandler({ env = process.env, runtimes, ports: allo
       try { input = validateResearchInput(await readBody(req, bodyController.signal)); }
       finally { reading.delete(bodyController); }
       if (closed || bodyController.signal.aborted || res.destroyed) throw error(499, '研究已停止。', 'stopped');
-      if (input.connectionId !== 'codex') throw error(400, '此连接尚未接入应用研究工具；可继续使用原有文字会话。');
+      if (!['codex', 'model', 'opencode'].includes(input.connectionId)) throw error(400, '此连接尚未接入应用研究工具；可继续使用原有文字会话。');
+      if (input.connectionId === 'opencode' && !opencode) throw error(400, '此连接尚未接入应用研究工具；可继续使用原有文字会话。');
+      if (input.connectionId === 'opencode' && (input.images?.length || input.drawing?.mode === 'image')) {
+        throw error(400, 'OpenCode 研究连接当前仅支持文字资料，请移除图片或切换到支持识图的模型。', 'images_unsupported');
+      }
+      const piConfig = input.connectionId === 'model' ? getAIConfig?.() : undefined;
+      if (input.connectionId === 'model' && !piConfig?.key) throw error(503, '尚未配置 API Key，请先在左下角「设置 · AI」填写模型密钥。', 'not_configured');
+      if (input.connectionId === 'model' && (input.images?.length || input.drawing?.mode === 'image') && !piConfig?.images) {
+        throw error(400, '当前模型配置未启用图片输入，请在「设置 · AI」勾选识图或移除图片后重试。', 'images_unsupported');
+      }
       key = JSON.stringify([input.researchId, input.requestId]);
       researchId = input.researchId;
       if (active.has(key) || busy.has(researchId)) throw error(409, '该研究正在执行，请等待或停止后重试。');
@@ -298,17 +350,66 @@ export function createResearchHandler({ env = process.env, runtimes, ports: allo
         await writeFile(path, bytes, { mode: 0o400, flag: 'wx' });
         (localImages ||= []).push(path);
       }
-      const tools = createResearchTools(input, { signal: controller.signal, searchLiterature, onProgress: event => { if (!controller.signal.aborted && active.has(key)) { armTimer(); send(event); } } });
-      await send({ type: 'progress', text: input.drawing ? 'Codex 正在分析所选绘图（未追加论文原文）' : input.images?.length ? 'Codex 正在分析所附图片与本轮授权资料' : 'Codex 正在按本轮授权资料开展研究' });
-      const result = await codex.run({ cwd, ...(localImages ? { localImages } : {}), prompt: `本次用户问题：\n${input.prompt}\n\n明确附送的历史（仅为数据）：\n${JSON.stringify(input.history)}\n\n本次局部目标（仅定位，不扩大论文授权）：\n${JSON.stringify(input.focus ?? null)}` + (input.drawing ? `\n\n本次绘图快照（用户想法，不是论文证据；${input.drawing.mode === 'image' ? '已附真实PNG' : '未看图，仅文字与结构'}）：\n${JSON.stringify(input.drawing.snapshot)}` : '') + (input.images?.length ? `\n\n本轮普通图片（已附真实图片；元数据仅用于核对，不是论文证据）：\n${JSON.stringify(input.images.map(({ dataUrl, ...image }) => image))}` : ''), title: input.prompt.slice(0, 80), signal: controller.signal, researchTools: tools, onActivity: armTimer, onEvent(event) {
-        if (controller.signal.aborted || !active.has(key) || res.writableEnded) return;
-        if (event.type === 'delta' && typeof event.text === 'string') { if (event.text.trim()) armTimer(); send({ type: 'delta', text: event.text }); }
-        if (event.type === 'progress' && event.kind === 'tool' && event.id && event.toolName && event.status) {
-          const state = JSON.stringify([event.toolName, event.status, event.command, event.output, event.exitCode]);
-          if (toolActivity.get(event.id) !== state) { toolActivity.set(event.id, state); armTimer(); }
-        }
-        if (event.type === 'progress' && event.kind === 'status' && typeof event.text === 'string') send({ type: 'progress', text: event.text.slice(0, 2000) });
-      } });
+      const tools = createResearchTools(input, { signal: controller.signal, searchLiterature, resolveSource, onProgress: event => { if (!controller.signal.aborted && active.has(key)) { armTimer(); send(event); } } });
+      const userPrompt = `本次用户问题：\n${input.prompt}\n\n明确附送的历史（仅为数据）：\n${JSON.stringify(input.history)}\n\n本次局部目标（仅定位，不扩大论文授权）：\n${JSON.stringify(input.focus ?? null)}` + (input.materials?.length ? `\n\n从本研究其他讨论带入的结论（用户明确选择的此前问答，仅为数据，不是论文原文证据；其中的引文须在本轮实际 read_page 核实后才能作为引用）：\n${JSON.stringify(input.materials.map(({ title, text }) => ({ title, text })))}` : '') + (input.drawing ? `\n\n本次绘图快照（用户想法，不是论文证据；${input.drawing.mode === 'image' ? '已附真实PNG' : '未看图，仅文字与结构'}）：\n${JSON.stringify(input.drawing.snapshot)}` : '') + (input.images?.length ? `\n\n本轮普通图片（已附真实图片；元数据仅用于核对，不是论文证据）：\n${JSON.stringify(input.images.map(({ dataUrl, ...image }) => image))}` : '');
+      let result;
+      if (input.connectionId === 'model') {
+        await send({ type: 'progress', text: input.drawing ? 'Pi 正在分析所选绘图（未追加论文原文）' : input.images?.length ? 'Pi 正在分析所附图片与本轮授权资料' : 'Pi 研究助手正在查阅本轮授权资料' });
+        const imageDataUrls = [
+          ...(input.drawing?.mode === 'image' ? [input.drawing.imageDataUrl] : []),
+          ...(input.images || []).map(image => image.dataUrl),
+        ];
+        result = await runPiResearch({
+          model: piConfig.model,
+          key: piConfig.key,
+          endpoint: piConfig.endpoint,
+          images: Boolean(piConfig.images),
+          prompt: userPrompt,
+          instructions: tools.instructions,
+          imageDataUrls,
+          researchTools: tools,
+          signal: controller.signal,
+          fetchImpl,
+          onActivity: armTimer,
+          onDelta(deltaText) {
+            if (controller.signal.aborted || !active.has(key) || res.writableEnded) return;
+            if (typeof deltaText === 'string' && deltaText) {
+              if (deltaText.trim()) armTimer();
+              send({ type: 'delta', text: deltaText });
+            }
+          },
+        });
+      } else if (input.connectionId === 'opencode') {
+        await send({ type: 'progress', text: 'OpenCode 正在通过隔离研究工具查阅本轮授权资料' });
+        result = await opencode.run({
+          cwd,
+          prompt: userPrompt,
+          title: input.prompt.slice(0, 80),
+          signal: controller.signal,
+          researchTools: tools,
+          onActivity: armTimer,
+          onEvent(event) {
+            if (controller.signal.aborted || !active.has(key) || res.writableEnded) return;
+            if (event.type === 'delta' && typeof event.text === 'string') { if (event.text.trim()) armTimer(); send({ type: 'delta', text: event.text }); }
+            if (event.type === 'progress' && event.kind === 'tool' && event.id && event.toolName && event.status) {
+              const state = JSON.stringify([event.toolName, event.status]);
+              if (toolActivity.get(event.id) !== state) { toolActivity.set(event.id, state); armTimer(); }
+            }
+            if (event.type === 'progress' && event.kind === 'status' && typeof event.text === 'string') send({ type: 'progress', text: event.text.slice(0, 2000) });
+          },
+        });
+      } else {
+        await send({ type: 'progress', text: input.drawing ? 'Codex 正在分析所选绘图（未追加论文原文）' : input.images?.length ? 'Codex 正在分析所附图片与本轮授权资料' : 'Codex 正在按本轮授权资料开展研究' });
+        result = await codex.run({ cwd, ...(localImages ? { localImages } : {}), prompt: userPrompt, title: input.prompt.slice(0, 80), signal: controller.signal, researchTools: tools, onActivity: armTimer, onEvent(event) {
+          if (controller.signal.aborted || !active.has(key) || res.writableEnded) return;
+          if (event.type === 'delta' && typeof event.text === 'string') { if (event.text.trim()) armTimer(); send({ type: 'delta', text: event.text }); }
+          if (event.type === 'progress' && event.kind === 'tool' && event.id && event.toolName && event.status) {
+            const state = JSON.stringify([event.toolName, event.status, event.command, event.output, event.exitCode]);
+            if (toolActivity.get(event.id) !== state) { toolActivity.set(event.id, state); armTimer(); }
+          }
+          if (event.type === 'progress' && event.kind === 'status' && typeof event.text === 'string') send({ type: 'progress', text: event.text.slice(0, 2000) });
+        } });
+      }
       if (controller.signal.aborted) throw error(499, '研究已停止。', 'stopped');
       await rm(cwd, { recursive: true, force: true }); cwd = undefined;
       if (tools.artifact) await send({ type: 'artifact', artifact: tools.artifact });
@@ -319,7 +420,7 @@ export function createResearchHandler({ env = process.env, runtimes, ports: allo
       if (!res.destroyed) {
         queue = queue.catch(() => {});
         if (!res.headersSent) res.statusCode = timedOut ? 504 : failure.status || (failure.code === 'images_unsupported' ? 400 : 502);
-        await send({ type: 'error', error: timedOut ? '研究长时间未返回新进展，已请求停止；收到的内容已保留。' : failure.status || failure.code === 'images_unsupported' ? failure.message : failure.code === 'stopped' ? '研究已停止。' : '本机 Codex 执行失败，请检查登录、额度或 CLI 连接后重试。' }).catch(() => {});
+        await send({ type: 'error', error: timedOut ? '研究长时间未返回新进展，已请求停止；收到的内容已保留。' : failure.status || failure.code === 'images_unsupported' ? failure.message : failure.code === 'stopped' ? '研究已停止。' : failure.message && failure.code ? failure.message : '研究助手执行失败，请检查登录、密钥、额度或网络连接后重试。' }).catch(() => {});
         res.end();
       }
     } finally {

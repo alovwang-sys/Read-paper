@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { BookOpen, Layers, Quote, Sparkles } from 'lucide-react';
 import { generateCardDraftFromExcerpts, demoResponder } from '../../services/ai';
-import { usePaneViewState, useWorkspace } from '../../services/workspace';
+import { usePaneViewState, useWorkspace, validateEvidence } from '../../services/workspace';
 import { EvidenceList } from './EvidenceList';
 import './evidence.css';
 
@@ -23,6 +23,21 @@ export function ExcerptsView({ researchId }: { researchId: string }) {
   const scope = { kind: 'research' as const, researchId };
   function execute(action: () => void) {
     try { action(); setError(''); } catch (problem) { setError(problem instanceof Error ? problem.message : '操作失败，请重试。'); }
+  }
+  function ask() {
+    validateEvidence(data, ids);
+    const conversationId = actions.createConversation(researchId);
+    actions.addContext({ researchId, conversationId, evidenceIds: ids });
+    actions.updateData(next => {
+      const conversation = next.conversations[conversationId];
+      // Removing the last excerpt can switch back to research chat. Keep that chat scoped too.
+      conversation.sourceDocumentIds = [];
+      conversation.title = ids.length > 1 ? '对比摘录' : '解读摘录';
+      conversation.input = ids.length > 1
+        ? '对比这些摘录的结论和适用条件，标出一致与矛盾之处，逐条注明出处。'
+        : '解释这段原文支持了什么观点、有哪些限定条件，并注明出处。';
+    });
+    actions.setPanel('ai', true);
   }
   async function generate() {
     setGenerating(true); setError('');
@@ -53,6 +68,6 @@ export function ExcerptsView({ researchId }: { researchId: string }) {
         {!!other.length && <details className="other-research-excerpts"><summary>其他研究的摘录 {other.length}</summary><EvidenceList evidenceIds={other.map(item => item.id)} target="main" heading="" showNote /></details>}
       </section>;
     })}
-    {!!ids.length && <div className="excerpts-selection-bar" role="region" aria-label="所选摘录操作"><strong>已选 {ids.length} 条摘录</strong><button className="button" onClick={() => execute(() => { const id = actions.createCard(ids, '新的观点', '', researchId); actions.openResource({ kind: 'card', id }, { scope, target: 'inspector' }); })}><Layers size={14} />写成一张卡片</button><button className="button primary" disabled={generating} onClick={() => void generate()}><Sparkles size={14} />{generating ? '正在起草…' : 'AI 起草'}</button><button className="text-button" onClick={() => execute(() => { actions.updateData(next => { for (const id of ids) next.evidence[id].dismissed = true; }); setSelected([]); })}>不需要</button><button className="text-button" onClick={() => setSelected([])}>取消选择</button></div>}
+    {!!ids.length && <div className="excerpts-selection-bar" role="region" aria-label="所选摘录操作"><strong>已选 {ids.length} 条摘录</strong><button className="button" onClick={() => execute(() => { const id = actions.createCard(ids, '新的观点', '', researchId); actions.openResource({ kind: 'card', id }, { scope, target: 'inspector' }); })}><Layers size={14} />写成一张卡片</button><button className="button" onClick={() => execute(ask)} title="只带入选中的摘录，新建对话并预填问题"><Sparkles size={14}/>{ids.length > 1 ? '对比摘录' : '解读摘录'}</button><button className="button primary" disabled={generating} onClick={() => void generate()}><Sparkles size={14} />{generating ? '正在起草…' : 'AI 起草'}</button><button className="text-button" onClick={() => execute(() => { actions.updateData(next => { for (const id of ids) next.evidence[id].dismissed = true; }); setSelected([]); })}>不需要</button><button className="text-button" onClick={() => setSelected([])}>取消选择</button></div>}
   </section>;
 }

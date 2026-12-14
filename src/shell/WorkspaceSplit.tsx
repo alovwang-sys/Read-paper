@@ -255,7 +255,8 @@ export function WorkspaceSplit({ renderResource }: {
   }
   if (!layout) return <div className="pane-empty">正在恢复窗格…</div>;
   const minimum = minimumSize(layout.root, layout.zoomedPaneId);
-  return <section className={`workspace-panes ${groups.length > 1 ? 'has-multiple-panes' : ''} ${layout.zoomedPaneId ? 'has-zoomed-pane' : ''}`} aria-label="中央窗格工作区" onKeyDown={event => {
+  const singleView = groups.length === 1 && (groups[0]?.tabs.length ?? 0) <= 1;
+  return <section className={`workspace-panes ${singleView ? 'is-single-view' : ''} ${groups.length > 1 ? 'has-multiple-panes' : ''} ${layout.zoomedPaneId ? 'has-zoomed-pane' : ''}`} aria-label="中央窗格工作区" onKeyDown={event => {
     if (event.key === 'Escape' && dragSource) { event.preventDefault(); event.stopPropagation(); finishDrag(); }
   }} onDragEnd={finishDrag}>
     <div className="workspace-pane-scroll"><div className="workspace-pane-canvas" style={{ minWidth: minimum.width, minHeight: minimum.height }}>{renderTree(layout.root, layout)}</div></div>

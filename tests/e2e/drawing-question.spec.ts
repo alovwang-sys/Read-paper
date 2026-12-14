@@ -6,6 +6,7 @@ import type { DrawingScene } from '../../src/domain/drawing';
 import type { ResearchAgentInput } from '../../src/domain/research-agent';
 import type { WorkspaceData } from '../../src/domain/types';
 import { mockProjectService } from './project-fixture';
+import { openResearchNavigation } from './knowledge-helpers';
 
 // Native drawing/export and persistence are real; these tests simulate Agent events, never vision quality.
 const shots = 'docs/agent-native-evolution/implementation/drawing-agent/screenshots';
@@ -35,6 +36,8 @@ async function start(page: Page, images = true) {
   session.viewports['drawing:board-a'] = { x: 0, y: 0, scale: .65 };
   const conversation = seed.conversations[A];
   conversation.connectionId = 'codex'; conversation.contextIds = []; conversation.input = '这段输入先保留，问图时不能丢。'; conversation.title = '自绘图研究 A';
+  // A is this board's thread, so selections beyond one card continue here.
+  conversation.anchor = { kind: 'board', id: 'board-a' };
   conversation.researchFocus = { ref: { kind: 'draft', id: 'draft-a' }, title: '旧稿目标', body: '不应被问图覆盖' };
   const createdAt = '2026-10-21T00:00:00.000Z';
   seed.conversations[B] = { id: B, researchId: 'research-a', title: '另一会话 B', connectionId: 'codex', contextIds: [], requestIds: ['other-history'], input: 'OTHER_SESSION_SECRET_INPUT', createdAt };
@@ -107,11 +110,33 @@ async function selectAndAttach(page: Page) {
   await expect(attachment(page).getByRole('img', { name: '所选绘图的实际快照', exact: true })).toBeVisible();
   return (await data(page)).conversations[A].drawingQuestion!;
 }
-const response = () => [{ type: 'delta', text: '受控绘图回答：条件检查应先核对输入，所画箭头不是已证实因果。' }, { type: 'done', model: 'controlled-drawing-e2e', nativeSessionId: 'controlled-drawing-session', readPages: [] }].map(event => JSON.stringify(event)).join('\n') + '\n';
-async function openConversation(page: Page, title: string) {
-  if (!await page.getByLabel('研究会话列表', { exact: true }).isVisible()) await page.getByRole('button', { name: '会话列表', exact: true }).click();
-  await page.getByLabel('研究会话列表', { exact: true }).getByRole('button', { name: `打开会话：${title}`, exact: true }).click();
+// Leaves only the card on the board (ungrouped) and selects it; A becomes an imported native thread that cannot take board questions.
+async function cardOnlyBoard(page: Page) {
+  await page.evaluate(async () => {
+    const paths = performance.getEntriesByType('resource').map(entry => entry.name), loaded = (path: string) => paths.find(name => new URL(name).pathname === path) ?? path;
+    const { workspace } = await import(loaded('/src/services/workspace.ts')), { getAsset, putAsset, contentHash } = await import(loaded('/src/data/storage.ts'));
+    const ref = workspace.getState().data.boards['board-a'].drawing!;
+    const scene: DrawingScene = JSON.parse(await (await getAsset(ref.assetId))!.text());
+    scene.elements = scene.elements.filter(element => element.id === 'resource-placement-a').map(element => ({ ...element, groupIds: [] }));
+    const blob = new Blob([JSON.stringify(scene)], { type: 'application/json' }), hash = await contentHash(await blob.arrayBuffer()), assetId = `drawing-${hash}`;
+    await putAsset(assetId, blob);
+    workspace.updateData((next: WorkspaceData) => { next.boards['board-a'].drawing = { assetId, hash }; next.conversations['conversation-research-a'].nativeImported = true; });
+  });
+  await expect(drawing(page).getByRole('article', { name: '白板资料：相关性是检索收益的前提', exact: true })).toBeVisible();
+  await drawing(page).getByTestId('toolbar-selection').locator('..').click();
+  const box = (await canvas(page).boundingBox())!;
+  await page.mouse.move(box.x + 60 * .65, box.y + 175 * .65); await page.mouse.down(); await page.mouse.move(box.x + 365 * .65, box.y + 445 * .65, { steps: 12 }); await page.mouse.up();
+  return box;
 }
+const response = () => [{ type: 'delta', text: '受控绘图回答：条件检查应先核对输入，所画箭头不是已证实因果。' }, { type: 'done', model: 'controlled-drawing-e2e', nativeSessionId: 'controlled-drawing-session', readPages: [] }].map(event => JSON.stringify(event)).join('\n') + '\n';
+// The conversation list lives in the left sidebar; threads may sit under its folded "讨论" or "更早" groups.
+async function openConversation(page: Page, name: string) {
+  const list = (await openResearchNavigation(page)).getByRole('region', { name: '研究会话列表', exact: true });
+  const row = list.getByRole('button', { name, exact: true });
+  if (!await row.isVisible()) await list.locator('details').evaluateAll(groups => groups.forEach(group => { (group as HTMLDetailsElement).open = true; }));
+  await row.click();
+}
+const conversationB = '打开会话：另一会话 B', boardThreadA = '打开讨论：证据与论证';
 
 test('真实框选与 PNG 导出进入当前会话，范围隔离、卡片正文、三个尺寸和刷新完整', async ({ page }) => {
   const sent: ResearchAgentInput[] = [];
@@ -139,9 +164,8 @@ test('真实框选与 PNG 导出进入当前会话，范围隔离、卡片正文
   }
   await flush(page); await page.reload(); await expect(attachment(page)).toBeVisible();
   expect((await data(page)).conversations[A].drawingQuestion).toEqual(question);
-  await openConversation(page, '另一会话 B'); await expect(attachment(page)).toHaveCount(0); await expect(input(page)).toHaveValue('OTHER_SESSION_SECRET_INPUT');
-  await openConversation(page, '自绘图研究 A'); await expect(attachment(page)).toBeVisible();
-  await page.getByRole('button', { name: '关闭右侧面板', exact: true }).click();
+  await openConversation(page, conversationB); await expect(attachment(page)).toHaveCount(0); await expect(input(page)).toHaveValue('OTHER_SESSION_SECRET_INPUT');
+  await openConversation(page, boardThreadA); await expect(attachment(page)).toBeVisible();
   await input(page).fill('解释这段自绘流程有哪些需要核对的条件。');
   await page.getByRole('button', { name: '开始研究', exact: true }).click();
   await expect.poll(() => sent.length).toBe(1);
@@ -165,6 +189,78 @@ test('真实框选与 PNG 导出进入当前会话，范围隔离、卡片正文
   await expect(page.getByLabel('这轮的绘图快照', { exact: true })).toBeVisible(); await expect(attachment(page)).toHaveCount(0);
   await page.screenshot({ path: `${shots}/current-conversation-reply-1024.png` });
   await flush(page); await page.reload(); await expect(page.getByLabel('这轮的绘图快照', { exact: true })).toBeVisible();
+});
+
+test('单张卡片一键进入该卡片讨论：当前会话不可用也不报错，再问同卡片回到同一讨论', async ({ page }) => {
+  await page.route('**/api/ai/research/run', route => route.fulfill({ contentType: 'application/x-ndjson', body: response() }));
+  await start(page); await cardOnlyBoard(page);
+  await expect(drawing(page)).toContainText('进入这张卡片的讨论');
+  await drawing(page).getByRole('button', { name: '问 Agent', exact: true }).click();
+  await expect(attachment(page)).toBeVisible();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await expect(input(page)).toBeFocused();
+  const first = await data(page), id = first.sessions['research-a'].activeConversationId!;
+  expect(id).not.toBe(A);
+  expect(first.conversations[id]).toMatchObject({ anchor: { kind: 'card', id: 'card-a' }, title: '卡片：相关性是检索收益的前提' });
+  expect(first.conversations[id].drawingQuestion?.snapshot.elements.map(element => element.id)).toEqual(['resource-placement-a']);
+  expect(first.conversations[A].drawingQuestion).toBeUndefined();
+  await page.getByRole('region', { name: '当前会话', exact: true }).getByRole('button', { name: '选择会话', exact: true }).click();
+  await page.getByRole('dialog', { name: '选择会话', exact: true }).getByRole('button', { name: '另一会话 B', exact: true }).click();
+  await drawing(page).getByRole('button', { name: '问 Agent', exact: true }).click();
+  await expect(attachment(page)).toBeVisible();
+  const second = await data(page);
+  expect(second.sessions['research-a'].activeConversationId).toBe(id);
+  expect(Object.values(second.conversations).filter(item => item.anchor?.kind === 'card' && item.anchor.id === 'card-a')).toHaveLength(1);
+  await page.screenshot({ path: `${shots}/card-thread-one-click-1440.png` });
+
+  // Discussions leave the main list, and the card and board show their rounds as a way back in.
+  await input(page).fill('这张卡片的前提成立吗？'); await page.getByRole('button', { name: '开始研究', exact: true }).click();
+  await expect.poll(async () => Object.values((await data(page)).requests).find(item => item.conversationId === id)?.status).toBe('done');
+  await openConversation(page, conversationB);
+  const list = page.getByRole('region', { name: '研究会话列表', exact: true });
+  await expect(list.getByRole('button', { name: '打开会话：卡片：相关性是检索收益的前提', exact: true })).toHaveCount(0);
+  await expect(list.getByRole('button', { name: '打开会话：自绘图研究 A', exact: true })).toHaveCount(0);
+  await expect(list.getByText('讨论（2）', { exact: true })).toBeVisible();
+  await expect(list.getByRole('button', { name: '打开讨论：相关性是检索收益的前提', exact: true })).toBeVisible();
+  await expect(list.getByRole('button', { name: boardThreadA, exact: true })).toBeVisible();
+  await page.screenshot({ path: `${shots}/discussions-sidebar-1440.png` });
+  // Excalidraw keeps embedded cards inert until activated, so the selected card's action bar carries the clickable badge.
+  await expect(drawing(page).getByRole('article', { name: '白板资料：相关性是检索收益的前提', exact: true }).getByRole('button', { name: '进入这张卡片的讨论（1 轮）', exact: true })).toBeVisible();
+  await drawing(page).locator('.drawing-statusbar').getByRole('button', { name: '进入这张卡片的讨论（1 轮）', exact: true }).click();
+  await expect.poll(async () => (await data(page)).sessions['research-a'].activeConversationId).toBe(id);
+  await expect(page.getByRole('region', { name: '当前会话', exact: true }).getByRole('button', { name: '选择会话', exact: true })).toContainText('卡片：相关性是检索收益的前提');
+  await main(page).getByRole('button', { name: '进入本白板的讨论（1 轮）', exact: true }).click();
+  await expect.poll(async () => (await data(page)).sessions['research-a'].activeConversationId).toBe(A);
+  await page.screenshot({ path: `${shots}/card-and-board-discussion-badges-1440.png` });
+  await main(page).getByRole('button', { name: '卡片布局', exact: true }).click();
+  await main(page).getByRole('button', { name: '进入这张卡片的讨论（1 轮）', exact: true }).click();
+  await expect.poll(async () => (await data(page)).sessions['research-a'].activeConversationId).toBe(id);
+  await page.screenshot({ path: `${shots}/card-layout-discussion-badge-1440.png` });
+
+  // "将发到" names the destination; one choice moves the unsent text to a new thread on the card or to another conversation.
+  await input(page).fill('换个地方问');
+  const route = page.getByRole('button', { name: '将发到：卡片「相关性是检索收益的前提」的讨论。改发到别处', exact: true });
+  await route.click();
+  const menu = page.getByRole('menu', { name: '改发到', exact: true });
+  await expect(menu.getByRole('menuitem', { name: '另一会话 B', exact: true })).toBeVisible();
+  await page.screenshot({ path: `${shots}/draft-route-menu-1440.png` });
+  await menu.getByRole('menuitem', { name: '新开讨论（这张卡片）', exact: true }).click();
+  await expect(input(page)).toHaveValue('换个地方问'); await expect(input(page)).toBeFocused();
+  const routed = await data(page), fresh = routed.sessions['research-a'].activeConversationId!;
+  expect(fresh).not.toBe(id); expect(routed.conversations[fresh].anchor).toEqual({ kind: 'card', id: 'card-a' });
+  expect(routed.conversations[id].input).toBe(''); expect(routed.conversations[id].requestIds).toHaveLength(1);
+  await expect(list.getByRole('button', { name: '打开讨论：相关性是检索收益的前提 · 2', exact: true })).toBeVisible();
+  await expect(list.getByRole('button', { name: '打开讨论：相关性是检索收益的前提 · 1', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: /^将发到：卡片「相关性是检索收益的前提」的讨论/ }).click();
+  await menu.getByRole('menuitem', { name: '另一会话 B', exact: true }).click();
+  await expect(page.getByRole('button', { name: '将发到：会话「另一会话 B」。改发到别处', exact: true })).toBeVisible();
+  await expect(input(page)).toHaveValue('OTHER_SESSION_SECRET_INPUT\n\n换个地方问');
+  const moved = await data(page);
+  expect(moved.sessions['research-a'].activeConversationId).toBe(B); expect(moved.conversations[fresh]).toMatchObject({ input: '', archived: true });
+  // The thread that only carried the draft is archived instead of lingering empty.
+  await expect(list.getByRole('button', { name: '打开讨论：相关性是检索收益的前提', exact: true })).toBeVisible();
+  await expect(list.getByRole('button', { name: '打开讨论：相关性是检索收益的前提 · 2', exact: true })).toHaveCount(0);
+  await page.screenshot({ path: `${shots}/draft-routed-to-conversation-1440.png` });
 });
 
 test('失败与重试继续使用原图快照，即使白板后来改变', async ({ page }) => {
@@ -238,15 +334,14 @@ test('看图迟到答复仍归原会话，停止及刷新保留图片和输入',
   });
   await start(page); await selectAndAttach(page);
   await input(page).fill('图的迟到回答应当留在 A。'); await page.getByRole('button', { name: '开始研究', exact: true }).click();
-  await expect.poll(() => sent.length).toBe(1); await openConversation(page, '另一会话 B');
+  await expect.poll(() => sent.length).toBe(1); await openConversation(page, conversationB);
   releases[0](); await expect.poll(async () => (await data(page)).requests[sent[0].requestId]?.status).toBe('done');
   await expect(input(page)).toHaveValue('OTHER_SESSION_SECRET_INPUT'); await expect(attachment(page)).toHaveCount(0);
   expect((await data(page)).sessions['research-a'].activeConversationId).toBe(B);
   expect((await data(page)).requests[sent[0].requestId].conversationId).toBe(A);
-  await openConversation(page, '自绘图研究 A');
+  await openConversation(page, boardThreadA);
   await expect(page.getByLabel('这轮的绘图快照', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: '关闭右侧面板', exact: true }).click();
-  await page.getByRole('complementary', { name: '左侧导航' }).getByRole('button', { name: '证据与论证', exact: true }).click();
+  await (await openResearchNavigation(page)).getByRole('button', { name: '证据与论证', exact: true }).first().click();
   await expect(canvas(page)).toBeVisible(); const second = await selectAndAttach(page);
   await input(page).fill('停止后这个问题和图片都要保留。'); await page.getByRole('button', { name: '开始研究', exact: true }).click();
   await expect.poll(() => sent.length).toBe(2); await page.getByRole('button', { name: '停止研究', exact: true }).click();
@@ -255,4 +350,50 @@ test('看图迟到答复仍归原会话，停止及刷新保留图片和输入',
   expect((await data(page)).conversations[A].drawingQuestion).toEqual(second);
   await flush(page); await page.reload(); await expect(attachment(page)).toBeVisible(); await expect(input(page)).toHaveValue('停止后这个问题和图片都要保留。');
   await page.screenshot({ path: `${shots}/stopped-attachment-restored-1440.png` });
+});
+
+test('卡片讨论的回答可带入研究会话随下一问发送，讨论可升为研究会话', async ({ page }) => {
+  const sent: ResearchAgentInput[] = [];
+  await page.route('**/api/ai/research/run', async route => { sent.push(route.request().postDataJSON()); await route.fulfill({ contentType: 'application/x-ndjson', body: response() }); });
+  await start(page); await cardOnlyBoard(page);
+  await drawing(page).getByRole('button', { name: '问 Agent', exact: true }).click();
+  await input(page).fill('这张卡片的前提成立吗？'); await page.getByRole('button', { name: '开始研究', exact: true }).click();
+  await expect.poll(() => sent.length).toBe(1);
+  const thread = sent[0].requestId && (await data(page)).requests[sent[0].requestId].conversationId;
+  await expect.poll(async () => (await data(page)).requests[sent[0].requestId].status).toBe('done');
+  const chat = page.getByRole('region', { name: '当前会话', exact: true });
+
+  // Carry: the answer becomes material for conversation B; histories stay apart.
+  await chat.getByRole('button', { name: '带入会话：把这条回答作为参考材料带到研究会话', exact: true }).click();
+  await page.screenshot({ path: `${shots}/carry-menu-1440.png` });
+  await page.getByRole('menu', { name: '带入到', exact: true }).getByRole('menuitem', { name: '另一会话 B', exact: true }).click();
+  const carriedLabel = '带入：卡片「相关性是检索收益的前提」的讨论 · 第 1 轮';
+  await expect(page.getByLabel('带入的讨论结论', { exact: true })).toContainText(carriedLabel);
+  await expect(page.getByRole('button', { name: '将发到：会话「另一会话 B」。改发到别处', exact: true })).toBeVisible();
+  expect((await data(page)).sessions['research-a'].activeConversationId).toBe(B);
+  await page.screenshot({ path: `${shots}/carried-into-conversation-1440.png` });
+  await input(page).fill('结合带入的结论，下一步该核对什么？'); await page.getByRole('button', { name: '开始研究', exact: true }).click();
+  await expect.poll(() => sent.length).toBe(2);
+  await expect.poll(async () => (await data(page)).requests[sent[1].requestId].status).toBe('done');
+  expect(sent[1].materials).toHaveLength(1);
+  expect(sent[1].materials![0]).toMatchObject({ kind: 'discussion', derivedFrom: { requestIds: [sent[0].requestId] } });
+  expect(sent[1].materials![0].text).toContain('问：这张卡片的前提成立吗？'); expect(sent[1].materials![0].text).toContain('受控绘图回答');
+  expect(sent[1].history).toEqual([{ prompt: 'OTHER_SESSION_SECRET_QUESTION', body: 'OTHER_SESSION_SECRET_ANSWER' }]);
+  const after = await data(page);
+  expect(after.requests[sent[1].requestId].materials).toEqual(sent[1].materials);
+  expect(after.conversations[B].carried).toBeUndefined();
+  await expect(page.getByLabel('带入的讨论结论', { exact: true })).toHaveCount(0);
+  await chat.getByText('本次资料与执行记录').last().click();
+  await expect(chat).toContainText('卡片「相关性是检索收益的前提」的讨论 · 第 1 轮');
+
+  // Promote: the card thread moves into the main list and stays linked to the card.
+  await openConversation(page, '打开讨论：相关性是检索收益的前提');
+  await chat.getByRole('button', { name: '升为研究会话', exact: true }).click();
+  const list = page.getByRole('region', { name: '研究会话列表', exact: true });
+  await expect(list.getByRole('button', { name: '打开会话：卡片：相关性是检索收益的前提', exact: true })).toBeVisible();
+  await expect(list.getByRole('button', { name: '打开讨论：相关性是检索收益的前提', exact: true })).toHaveCount(0);
+  await expect(chat.getByRole('button', { name: '升为研究会话', exact: true })).toHaveCount(0);
+  expect((await data(page)).conversations[thread!]).toMatchObject({ promoted: true, anchor: { kind: 'card', id: 'card-a' } });
+  await expect(drawing(page).locator('.drawing-statusbar').getByRole('button', { name: '进入这张卡片的讨论（1 轮）', exact: true })).toBeVisible();
+  await page.screenshot({ path: `${shots}/promoted-discussion-1440.png` });
 });

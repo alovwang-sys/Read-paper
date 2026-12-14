@@ -94,6 +94,26 @@ describe('工作台共享实体与会话', () => {
     expect(() => linkCard(data, 'research-b', 'card-a')).toThrow(/引用/);
     expect(data.researches['research-b'].cardIds).toEqual([]);
   });
+  it('主区对话按项目恢复，打开成果时同一对话自动移到右侧', async () => {
+    const scope = { kind: 'research' as const, researchId: 'research-a' };
+    workspace.showMainChat();
+    const snapshot = structuredClone(workspace.getState().data);
+    vi.mocked(loadWorkspace).mockResolvedValue(migrateWorkspace(snapshot));
+    await workspace.load();
+    workspace.switchResearch('research-b');
+    expect(workspace.getState().data.sessions['research-b'].panel.mainChat).toBeUndefined();
+    workspace.switchResearch('research-a');
+    const session = () => workspace.getState().data.sessions['research-a'];
+    expect(session().panel).toMatchObject({ mode: 'ai', open: false, mainChat: true });
+    const id = session().activeConversationId;
+    workspace.openResource({ kind: 'draft', id: 'draft-a' }, { scope, target: 'main' });
+    expect(session().activeConversationId).toBe(id);
+    expect(session().panel).toMatchObject({ mode: 'ai', open: true });
+    expect(session().panel.mainChat).toBeUndefined();
+    workspace.setPanel('ai', false);
+    expect(session().panel.mainChat).toBeUndefined();
+  });
+
   it('打开资源去重，右侧不替换主区，按研究恢复阅读和面板', () => {
     const scope = { kind: 'research' as const, researchId: 'research-a' };
     workspace.openResource(
@@ -188,7 +208,10 @@ describe('工作台共享实体与会话', () => {
   it('首次工作区和恢复备份使用同一默认字段规范，导出再恢复不依赖是否曾打开 AI', async () => {
     vi.mocked(loadWorkspace).mockResolvedValue(undefined);
     await workspace.load();
-    expect(workspace.getState().data.conversations['conversation-research-a']).toMatchObject({ title: '阅读对话', historyRange: 'all', createdAt: new Date(0).toISOString() });
+    // The sample conversation is stamped when the sample is created, so it does not count as long idle.
+    const sample = workspace.getState().data.conversations['conversation-research-a'];
+    expect(sample).toMatchObject({ title: '阅读对话', historyRange: 'all' });
+    expect(Date.parse(sample.createdAt!)).toBeGreaterThan(0); expect(sample.updatedAt).toBe(sample.createdAt);
     expect(workspace.getSession().activeConversationId).toBe('conversation-research-a');
   });
   it('来源页索引不合法时拒绝建立证据', () => {

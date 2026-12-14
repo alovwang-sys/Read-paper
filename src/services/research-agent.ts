@@ -1,10 +1,13 @@
-import type { AIConnectionId, AIRequest, Conversation, Draft, ResourceRef, WorkspaceData } from '../domain/types';
+import type { AIConnectionId, AIRequest, Conversation, Draft, ResearchMaterial, ResourceRef, WorkspaceData } from '../domain/types';
+import { completedTurns } from '../domain/chat-branch';
+import { validateResearchMaterials } from '../domain/research';
 import type { ResearchAgentArtifact, ResearchAgentCapability, ResearchAgentEvent, ResearchAgentInput, ResearchAgentSource } from '../domain/research-agent';
-import { validateResearchLiteratureSearch } from '../domain/research-agent';
+import { researchSourceIds, validateResearchLiteratureSearch } from '../domain/research-agent';
 import { mapCitationNumbers } from '../domain/citations';
 import { hasFullText } from '../domain/knowledge';
 import { drawingTextLength, validateDrawingQuestion } from '../domain/drawing-question';
 import { CHAT_IMAGE_LIMITS, validateChatImages } from '../domain/chat-images';
+import { pageRangeLabel } from '../domain/evidence';
 import { loadDrawingImage } from './drawing-question';
 import { loadChatImage } from './chat-images';
 import { contentHash, getAsset } from '../data/storage';
@@ -26,14 +29,21 @@ export async function getResearchAgentCapabilities(): Promise<ResearchAgentCapab
   return result.connections;
 }
 
+function checkSourceMembership(data: WorkspaceData, researchId: string, ids: string[]) {
+  if (ids.some(id => !data.researches[researchId]?.documentIds.includes(id) || !data.documents[id])) {
+    throw new Error('所选资料已移出或缺失，请重新选择对话资料。');
+  }
+}
+
 /** Extraction happens only after submission; importing this service never reads PDFs. */
-export async function collectResearchSources(data: WorkspaceData, researchId: string, signal: AbortSignal, report: (text: string) => void = () => {}, focusDocumentId?: string) {
+export async function collectResearchSources(data: WorkspaceData, researchId: string, signal: AbortSignal, report: (text: string) => void = () => {}, focusDocumentId?: string, selected?: string[]) {
   const research = data.researches[researchId];
   if (!research) throw new Error('研究已不存在。');
   const sources: ResearchAgentSource[] = [];
   let budget = 160000;
-  const orderedIds = focusDocumentId && research.documentIds.includes(focusDocumentId) ? [focusDocumentId, ...research.documentIds.filter(id => id !== focusDocumentId)] : research.documentIds;
-  for (const id of orderedIds.slice(0, 8)) {
+  const orderedIds = researchSourceIds(research.documentIds, focusDocumentId, selected);
+  checkSourceMembership(data, researchId, orderedIds);
+  for (const id of orderedIds) {
     aborted(signal);
     const doc = data.documents[id];
     if (!doc) continue;
@@ -65,7 +75,8 @@ export async function collectResearchSources(data: WorkspaceData, researchId: st
     }
   }
   const readable = sources.filter(source => source.pages.length).length;
-  const summary = `本次按${focusDocumentId ? '明确追问的文献优先、再按' : ''}研究资料顺序取前 ${Math.min(research.documentIds.length, 8)} 份，其中 ${readable} 份可读；每份最多前 24 页、每页 12,000 字符，总计最多 160,000 字符。${research.documentIds.length > 8 ? `另有 ${research.documentIds.length - 8} 份未发送。` : ''}${sources.some(source => source.unavailable) ? '部分资料缺全文或已截断，不能视为阅读全文。' : ''}${sources.some(source => source.abstract) ? '目录附摘要最多前 12,000 字符，仅作题录信息。' : ''}`;
+  const range = selected !== undefined ? '使用指定的' : focusDocumentId ? '按明确追问的文献优先、再按研究资料顺序取前' : '按研究资料顺序取前';
+  const summary = `本次${range} ${orderedIds.length} 份，其中 ${readable} 份可读；每份最多前 24 页、每页 12,000 字符，总计最多 160,000 字符。${research.documentIds.length > orderedIds.length ? `另有 ${research.documentIds.length - orderedIds.length} 份未发送。` : ''}${sources.some(source => source.unavailable) ? '部分资料缺全文或已截断，不能视为阅读全文。' : ''}${sources.some(source => source.abstract) ? '目录附摘要最多前 12,000 字符，仅作题录信息。' : ''}`;
   return { sources, summary };
 }
 
@@ -94,25 +105,211 @@ export function isResearchConversation(data: WorkspaceData, conversation: Conver
     && !conversation.requestIds.some(id => data.requests[id] && !data.requests[id].researchRun);
 }
 
-export function openResearchConversation(researchId: string, conversationId: string) {
+export type DiscussionAnchor = NonNullable<Conversation['anchor']> | { kind: 'document'; id: string };
+/** A discussion hangs on a card, board or PDF passage; anything else is a research conversation. */
+export function discussionAnchor(conversation: Conversation): DiscussionAnchor | undefined {
+  if (conversation.anchor && !conversation.promoted) return conversation.anchor;
+  if (conversation.inlineSource && !conversation.inlineSource.promoted) return { kind: 'document', id: conversation.inlineSource.documentId };
+}
+export const discussionGroupKey = (anchor: DiscussionAnchor) => anchor.kind === 'card' ? 'card' : `${anchor.kind}:${anchor.id}`;
+const activityAt = (data: WorkspaceData, item: Conversation) => item.updatedAt ?? item.requestIds.map(id => data.requests[id]).filter(Boolean).at(-1)?.createdAt ?? item.createdAt ?? '';
+export function anchoredConversations(data: WorkspaceData, researchId: string, anchor: NonNullable<Conversation['anchor']>) {
+  return Object.values(data.conversations)
+    .filter(item => item.researchId === researchId && !item.archived && !item.deletedAt && item.anchor?.kind === anchor.kind && item.anchor.id === anchor.id)
+    .sort((a, b) => activityAt(data, b).localeCompare(activityAt(data, a)));
+}
+/** Research conversations stay in the main list; discussions are grouped by the object they hang on. */
+export function researchConversationLists(data: WorkspaceData, researchId: string, query = '') {
+  const needle = query.trim().toLocaleLowerCase(), matches = (...texts: string[]) => !needle || texts.some(text => text.toLocaleLowerCase().includes(needle));
+  const main: Conversation[] = [], groups = new Map<string, { key: string; label: string; items: { conversation: Conversation; label: string }[] }>();
+  const listed = Object.values(data.conversations)
+    .filter(item => item.researchId === researchId && !item.archived && !item.deletedAt && (item.inlineSource?.operation ?? 'question') === 'question')
+    .sort((a, b) => activityAt(data, b).localeCompare(activityAt(data, a)));
+  const anchorKey = (item: Conversation) => item.anchor && `${item.anchor.kind}:${item.anchor.id}`, totals = new Map<string, number>(), seen = new Map<string, number>();
+  for (const item of listed) { const key = anchorKey(item); if (key) totals.set(key, (totals.get(key) ?? 0) + 1); }
+  for (const conversation of listed) {
+    const anchor = discussionAnchor(conversation), title = conversation.title?.trim() || '新会话';
+    if (!anchor) { if (matches(title)) main.push(conversation); continue; }
+    const quote = conversation.inlineSource && data.evidence[conversation.inlineSource.evidenceId]?.quote.trim();
+    const sourcePages = conversation.inlineSource?.evidenceIds?.flatMap(id => data.evidence[id] ? [data.evidence[id].pageIndex] : []) ?? [];
+    const label = anchor.kind === 'card' ? data.cards[anchor.id]?.title ?? '已移除的卡片'
+      : anchor.kind === 'board' ? data.boards[anchor.id]?.title ?? '已移除的白板'
+      : `${sourcePages.length > 1 ? pageRangeLabel(sourcePages) : `第 ${conversation.inlineSource!.pageIndex + 1} 页`} · ${quote ? quote.slice(0, 40) : '区域'}`;
+    // Newest first; when one card or board has several threads, number them oldest = 1.
+    const key = anchorKey(conversation), total = key ? totals.get(key)! : 1, index = key ? seen.get(key) ?? 0 : 0;
+    if (key) seen.set(key, index + 1);
+    const numbered = total > 1 ? `${label} · ${total - index}` : label;
+    const group = anchor.kind === 'card' ? '卡片' : anchor.kind === 'board' ? data.boards[anchor.id]?.title ?? '已移除的白板' : data.documents[anchor.id]?.title ?? '已移除的资料';
+    if (!matches(label, title, group)) continue;
+    const groupKey = discussionGroupKey(anchor);
+    if (!groups.has(groupKey)) groups.set(groupKey, { key: groupKey, label: group, items: [] });
+    groups.get(groupKey)!.items.push({ conversation, label: conversation.titleEdited ? title : numbered });
+  }
+  return { main, discussions: [...groups.values()] };
+}
+export const EARLIER_AFTER_DAYS = 14;
+/** Research conversations idle for 14 days fold into "更早"; unknown activity counts as old. */
+export function splitByRecency(data: WorkspaceData, conversations: Conversation[], now = Date.now()) {
+  const cutoff = now - EARLIER_AFTER_DAYS * 86_400_000, recent: Conversation[] = [], earlier: Conversation[] = [];
+  for (const item of conversations) (Date.parse(activityAt(data, item)) >= cutoff ? recent : earlier).push(item);
+  return { recent, earlier };
+}
+/** Show a conversation in the chat host without moving the main area. */
+export function openDiscussion(researchId: string, conversationId: string) {
   workspace.selectConversation(researchId, conversationId, { surface: 'workbench' });
-  workspace.openResearchView(researchId, 'home');
+  workspace.updateData(next => {
+    const session = next.sessions[researchId];
+    session.panel.aiView = 'chat';
+    if (session.agentChat?.mode !== 'float') session.agentChat = { ...session.agentChat, mode: 'side' };
+  });
 }
 
-export function createResearchConversation(researchId: string, connectionId?: AIConnectionId) {
+export function destinationLabel(data: WorkspaceData, conversation: Conversation) {
+  if (conversation.titleEdited) return `会话「${conversation.title?.trim() || '新会话'}」`;
+  const anchor = conversation.anchor;
+  if (anchor?.kind === 'card') return `卡片「${data.cards[anchor.id]?.title ?? '已移除的卡片'}」的讨论`;
+  if (anchor?.kind === 'board') return `白板「${data.boards[anchor.id]?.title ?? '已移除的白板'}」的讨论`;
+  return `会话「${conversation.title?.trim() || '新会话'}」`;
+}
+/** Send the unsent message somewhere else: text, attachments and focus move together; histories stay where they are. */
+export function routeResearchDraft(researchId: string, target: 'new' | string) {
+  const data = workspace.getState().data, source = getActiveConversation(data, researchId);
+  if (!source || !isResearchConversation(data, source)) throw new Error('当前会话不能改道，请新建会话后再试。');
+  const destination = target === 'new' ? undefined : data.conversations[target];
+  if (target !== 'new' && (!destination || destination.id === source.id || destination.researchId !== researchId || destination.archived || !isResearchConversation(data, destination))) throw new Error('目标会话不可用，未移动草稿。');
+  if (destination && source.sourceDocumentIds && JSON.stringify(destination.sourceDocumentIds) !== JSON.stringify(source.sourceDocumentIds))
+    throw new Error('两个会话的资料范围不同，请先对齐范围或改发到新会话。');
+  // Check before creating anything so a refused move leaves no empty conversation behind.
+  const images = [...(destination?.chatImages ?? []), ...(source.chatImages ?? [])];
+  if (source.drawingQuestion && destination?.drawingQuestion) throw new Error('目标会话已有待发送的绘图选区，请先在那里发送或移除，草稿未移动。');
+  if (images.length + (source.drawingQuestion || destination?.drawingQuestion ? 1 : 0) > CHAT_IMAGE_LIMITS.maxImages) throw new Error('合并后超过每条消息 4 张图片（绘图选区占一张），草稿未移动。');
+  const carried = [...new Map([...(destination?.carried ?? []), ...(source.carried ?? [])].map(item => [item.id, item])).values()];
+  if (carried.length > CARRIED_LIMIT) throw new Error(`合并后带入的讨论结论超过 ${CARRIED_LIMIT} 条，草稿未移动。`);
+  const id = destination?.id ?? createResearchConversation(researchId, source.connectionId, { navigate: false });
+  workspace.updateData(next => {
+    const from = next.conversations[source.id], to = next.conversations[id];
+    if (!destination && from.sourceDocumentIds) to.sourceDocumentIds = [...from.sourceDocumentIds];
+    if (!destination && from.anchor) Object.assign(to, { anchor: { ...from.anchor }, title: from.title, titleEdited: from.titleEdited });
+    to.input = [to.input?.trim(), from.input?.trim()].filter(Boolean).join('\n\n');
+    if (images.length) to.chatImages = images;
+    if (carried.length) to.carried = carried;
+    if (from.drawingQuestion) { to.drawingQuestion = from.drawingQuestion; delete to.researchFocus; }
+    else if (from.researchFocus && !to.drawingQuestion) to.researchFocus = from.researchFocus;
+    from.input = ''; delete from.chatImages; delete from.drawingQuestion; delete from.researchFocus; delete from.carried;
+    // A thread that only carried this draft would linger empty in the list; archive keeps it recoverable.
+    if (!from.requestIds.length && from.origin?.kind !== 'fork') from.archived = true;
+  });
+  workspace.selectConversation(researchId, id, { surface: 'workbench' });
+  workspace.updateData(next => { next.sessions[researchId].panel.aiView = 'chat'; });
+  return id;
+}
+
+/** Move a discussion into the main conversation list; it keeps its link to the card, board or passage. */
+export function promoteDiscussion(researchId: string, conversationId: string) {
+  workspace.updateData(data => {
+    const conversation = data.conversations[conversationId];
+    if (!conversation || conversation.researchId !== researchId || conversation.archived) throw new Error('这条讨论已不可用。');
+    if (conversation.inlineSource) conversation.inlineSource.promoted = true;
+    else if (conversation.anchor) conversation.promoted = true;
+  });
+}
+
+export const CARRIED_LIMIT = 10;
+/** A finished discussion answer as a carried material: question, answer and cited passages, traceable to its request. */
+export function discussionMaterial(data: WorkspaceData, requestId: string): ResearchMaterial {
+  const request = data.requests[requestId], conversation = request && data.conversations[request.conversationId];
+  if (!request || !conversation || request.status !== 'done') throw new Error('只能带入已完成的回答。');
+  const anchor = conversation.anchor, source = conversation.inlineSource, document = source && data.documents[source.documentId];
+  const where = anchor?.kind === 'card' ? `卡片「${data.cards[anchor.id]?.title ?? '已移除的卡片'}」` : anchor?.kind === 'board' ? `白板「${data.boards[anchor.id]?.title ?? '已移除的白板'}」`
+    : source ? `《${document?.title ?? '已移除的资料'}》第 ${source.pageIndex + 1} 页` : `会话「${conversation.title?.trim() || '新会话'}」`;
+  const passage = (evidenceId: string) => { const item = data.evidence[evidenceId], doc = item && data.documents[item.documentId]; return item && doc ? `《${doc.title}》PDF 第 ${item.pageIndex + 1} 页：“${item.quote}”` : undefined; };
+  const asked = [...new Set(request.context.map(item => item.evidenceId))].map(passage).filter(Boolean);
+  const cited = request.evidenceIds.map((id, index) => passage(id) && `[${index + 1}] ${passage(id)}`).filter(Boolean);
+  const text = [`问：${request.prompt}`, `答：${request.result?.body ?? request.body}`, asked.length ? `讨论所针对的原文：\n${asked.join('\n')}` : '', cited.length ? `回答中的引用：\n${cited.join('\n')}` : ''].filter(Boolean).join('\n\n');
+  return { id: `discussion:${request.id}`, kind: 'discussion', title: `${where}的讨论 · 第 ${conversation.requestIds.indexOf(request.id) + 1} 轮`, text: text.slice(0, 20000), version: request.createdAt,
+    ...(anchor ? { resourceRef: { ...anchor } } : source ? { resourceRef: { kind: 'document' as const, id: source.documentId } } : {}),
+    derivedFrom: { sourceIds: [...new Set([...request.context.map(item => item.evidenceId), ...request.evidenceIds])].map(id => `evidence:${id}`), requestIds: [request.id] } };
+}
+/** Carry a discussion answer into a research conversation as material for its next question; histories stay separate. */
+export function carryToConversation(researchId: string, requestId: string, target: 'new' | string) {
+  const data = workspace.getState().data, material = discussionMaterial(data, requestId), source = data.conversations[data.requests[requestId].conversationId];
+  if (source.researchId !== researchId) throw new Error('只能带入本研究的讨论。');
+  const destination = target === 'new' ? undefined : data.conversations[target];
+  if (target !== 'new' && (!destination || destination.id === source.id || destination.researchId !== researchId || destination.archived || !isResearchConversation(data, destination))) throw new Error('目标会话不可用，未带入。');
+  if (destination && !destination.carried?.some(item => item.id === material.id) && (destination.carried?.length ?? 0) >= CARRIED_LIMIT) throw new Error(`每条消息最多带入 ${CARRIED_LIMIT} 条讨论结论，请先移除一条。`);
+  const id = destination?.id ?? createResearchConversation(researchId, isResearchConversation(data, source) ? source.connectionId : 'codex', { navigate: false });
+  workspace.updateData(next => {
+    const to = next.conversations[id];
+    to.carried = [...(to.carried ?? []).filter(item => item.id !== material.id), material];
+  });
+  workspace.selectConversation(researchId, id, { surface: 'workbench' });
+  workspace.updateData(next => {
+    const session = next.sessions[researchId];
+    session.panel.aiView = 'chat';
+    if (!session.agentChat || session.agentChat.mode === 'closed') session.agentChat = { ...session.agentChat, mode: 'side' };
+  });
+  return id;
+}
+export function removeCarried(researchId: string, materialId: string) {
+  const conversation = getActiveConversation(workspace.getState().data, researchId);
+  if (conversation) workspace.updateData(data => {
+    const owner = data.conversations[conversation.id];
+    owner.carried = owner.carried?.filter(item => item.id !== materialId);
+    if (!owner.carried?.length) delete owner.carried;
+  });
+}
+
+export function openResearchConversation(researchId: string, conversationId: string, options: { navigate?: boolean } = {}) {
+  workspace.selectConversation(researchId, conversationId, { surface: 'workbench' });
+  if (options.navigate !== false) workspace.openResearchView(researchId, 'home');
+}
+
+export function createResearchConversation(researchId: string, connectionId?: AIConnectionId, options: { navigate?: boolean } = {}) {
   const current = getActiveConversation(workspace.getState().data, researchId);
   const id = workspace.createConversation(researchId, { surface: 'workbench' });
   workspace.updateData(data => {
     Object.assign(data.conversations[id], { connectionId: connectionId ?? current?.connectionId ?? 'codex', title: '新会话' });
   });
-  openResearchConversation(researchId, id);
+  openResearchConversation(researchId, id, options);
+  return id;
+}
+
+// Opening either conversation is local. Only an explicit Send submits the chosen context.
+export function branchResearchChat(researchId: string, requestId: string, selection?: string) {
+  const data = workspace.getState().data;
+  const parent = getActiveConversation(data, researchId);
+  const source = data.requests[requestId];
+  if (data.scope.kind !== 'research' || data.scope.researchId !== researchId || !parent ||
+      source?.conversationId !== parent.id || source.researchId !== researchId || !parent.requestIds.includes(requestId) ||
+      source.status !== 'done' || !source.researchRun || source.validationError || source.superseded || !isResearchConversation(data, parent))
+    throw new Error('请选择当前研究对话中已完成的回答。');
+  const quote = selection?.trim();
+  if (selection !== undefined && (!quote || quote.length > 20000)) throw new Error('请选择 1 至 20,000 字的回答内容。');
+  const history = quote ? [] : completedTurns(data, parent, requestId);
+  if (history.length > 4096 || history.reduce((sum, turn) => sum + turn.prompt.length + researchHistoryBody(turn).length, 0) > RESEARCH_HISTORY_CHAR_LIMIT)
+    throw new Error('历史过长，请选中需要的文字单独追问。');
+  const id = uid('conversation'), now = new Date().toISOString();
+  const title = (quote ? '追问 · ' + quote : '分支 · ' + source.prompt).replace(/\s+/g, ' ').slice(0, 48);
+  workspace.updateData(next => {
+    next.conversations[id] = {
+      id, researchId, title, createdAt: now, updatedAt: now, input: '', contextIds: [], requestIds: [],
+      historyRange: 'all', connectionId: parent.connectionId ?? 'model',
+      sourceDocumentIds: quote ? [] : [...(source.researchRun!.sourceDocumentIds ?? [])],
+      origin: quote ? { kind: 'aside', requestId } : { kind: 'fork', requestId, historyIds: history.map(item => item.id) },
+      ...(quote ? { carried: [{ id: 'discussion:' + requestId, kind: 'discussion', title: '选中的回答', text: quote,
+        version: source.createdAt, derivedFrom: { sourceIds: [], requestIds: [requestId] } }] } : {}),
+    };
+    next.sessions[researchId].activeConversationId = id;
+    next.sessions[researchId].panel.aiView = 'chat';
+  });
   return id;
 }
 
 export function changeResearchAgent(researchId: string, connectionId: AIConnectionId) {
   const data = workspace.getState().data, current = getActiveConversation(data, researchId);
   if (current && (current.connectionId ?? 'codex') === connectionId) return current.id;
-  if (current && !current.requestIds.length && !current.input?.trim() && !current.researchFocus && !current.drawingQuestion && !current.chatImages?.length && isResearchConversation(data, current)) {
+  if (current && isResearchConversation(data, current)) {
+    if (current.requestIds.some(id => data.requests[id]?.status === 'generating')) throw new Error('请先停止当前回答，再切换助手。');
     workspace.updateData(next => { next.conversations[current.id].connectionId = connectionId; });
     return current.id;
   }
@@ -131,6 +328,29 @@ export function focusResearchResource(researchId: string, ref: ResourceRef) {
     delete data.conversations[conversation.id].drawingQuestion;
   });
 }
+/** Prefill only. Never replace a pending question, a drawing or an evidence-based conversation. */
+export function prepareResearchQuestion(researchId: string, prompt: string, ref?: ResourceRef) {
+  const data = workspace.getState().data;
+  if (data.scope.kind !== 'research' || data.scope.researchId !== researchId || (ref && !ownsResource(data, researchId, ref))) {
+    throw new Error('请先打开对应的研究。');
+  }
+  const current = getActiveConversation(data, researchId);
+  const compatible = current && isResearchConversation(data, current) && ['model', 'codex', 'opencode'].includes(current.connectionId ?? 'model');
+  const create = !compatible || !!current.input || !!(ref && (current.researchFocus || current.drawingQuestion)) ||
+    current.requestIds.some(id => data.requests[id]?.status === 'generating');
+  const id = create ? createResearchConversation(researchId, compatible ? current.connectionId : 'model', { navigate: false }) : current.id;
+  if (ref) focusResearchResource(researchId, ref);
+  workspace.updateData(next => {
+    const owner = next.conversations[id];
+    if (ref?.kind === 'document') owner.sourceDocumentIds = [ref.id];
+    else if (create && compatible && current.sourceDocumentIds) owner.sourceDocumentIds = [...current.sourceDocumentIds];
+    owner.input = prompt;
+    Object.assign(next.sessions[researchId].panel, { open: true, mode: 'ai', aiView: 'chat' });
+  });
+  if (create && current?.input) workspace.notice('原草稿已保留，问题已放入新对话。');
+  return id;
+}
+
 export function clearResearchFocus(researchId: string) {
   const conversation = getActiveConversation(workspace.getState().data, researchId);
   if (conversation) workspace.updateData(data => { delete data.conversations[conversation.id].researchFocus; });
@@ -216,23 +436,31 @@ export async function submitResearchRun(researchId: string, prompt: string, retr
   const chatImages = structuredClone((retryId ? previous?.researchRun?.chatImages : snapshot.conversations[conversation.id].chatImages) ?? []);
   validateChatImages(chatImages);
   if (chatImages.length + (drawingQuestion?.mode === 'image' ? 1 : 0) > CHAT_IMAGE_LIMITS.maxImages) throw new Error('每条消息最多附 4 张图片，包含所选绘图。');
+  const carried = structuredClone((retryId ? previous?.materials?.filter(item => item.kind === 'discussion') : snapshot.conversations[conversation.id].carried) ?? []);
+  validateResearchMaterials(carried);
   const requestPrompt = prompt.trim() || (chatImages.length || drawingQuestion?.mode === 'image' ? DEFAULT_IMAGE_PROMPT : '');
   if (!requestPrompt) throw new Error('请输入研究目标或添加图片。');
   const selectedFocus = drawingQuestion ? undefined : retryId ? previous?.researchRun?.focus : snapshot.conversations[conversation.id].researchFocus;
   if (selectedFocus && !ownsResource(snapshot, researchId, selectedFocus.ref)) throw new Error('追问对象已缺失或不属于此研究，请清除后重新选择。');
+  // Older requests have no snapshot. Never widen an explicit choice on retry.
+  const selectedIds = previous?.researchRun?.sourceDocumentIds ?? conversation.sourceDocumentIds;
+  const priorityId = selectedFocus?.ref.kind === 'document' ? selectedFocus.ref.id : undefined;
+  const sourceDocumentIds = drawingQuestion ? [] : researchSourceIds(snapshot.researches[researchId].documentIds, priorityId, selectedIds);
+  checkSourceMembership(snapshot, researchId, sourceDocumentIds);
+  if (priorityId && !sourceDocumentIds.includes(priorityId)) throw new Error('追问的论文未勾选，请先将它加入对话资料，或清除追问对象。');
   const focusedEntity = selectedFocus?.ref.kind === 'draft' ? snapshot.drafts[selectedFocus.ref.id] : selectedFocus?.ref.kind === 'card' ? snapshot.cards[selectedFocus.ref.id] : undefined;
   const focus = selectedFocus && { ...selectedFocus, title: (focusedEntity?.title ?? selectedFocus.title).slice(0, 2000), body: (focusedEntity?.body ?? selectedFocus.body).slice(0, 12000) };
   const target = focus?.ref.kind === 'draft' ? structuredClone(snapshot.drafts[focus.ref.id]) : undefined;
-  const historyTurns = previous ? structuredClone(previous.history ?? []) : conversation.requestIds.map(key => snapshot.requests[key]).filter(item => item?.status === 'done' && item.researchRun && !item.validationError && !item.superseded).map(item => ({ requestId: item.id, prompt: item.prompt, body: researchHistoryBody(item), evidenceIds: [], context: [] }));
+  const historyTurns = previous ? structuredClone(previous.history ?? []) : completedTurns(snapshot, conversation).map(item => ({ requestId: item.id, prompt: item.prompt, body: researchHistoryBody(item), evidenceIds: [], context: [] }));
   const history = historyTurns.map(item => ({ prompt: item.prompt, body: item.body }));
   if (history.length > 4096) throw new Error('本会话超过 4,096 轮的传输上限，未删除历史或发送。请保留草稿后新建会话。');
   if (history.reduce((sum, turn) => sum + turn.prompt.length + turn.body.length, 0) > RESEARCH_HISTORY_CHAR_LIMIT) throw new Error('前序对话超过 80,000 字符，未截断或发送。请新建会话，并明确附上需要继续讨论的内容。');
   const imageMetadata = chatImages.map(({ assetId, hash, name, mimeType, size }) => ({ assetId, hash, name, mimeType, size }));
-  const inputChars = JSON.stringify({ prompt: requestPrompt, history, ...(focus ? { focus } : {}), ...(drawingQuestion ? { drawing: drawingQuestion.snapshot } : {}), ...(imageMetadata.length ? { images: imageMetadata } : {}) }).length + 2048;
+  const inputChars = JSON.stringify({ prompt: requestPrompt, history, ...(focus ? { focus } : {}), ...(drawingQuestion ? { drawing: drawingQuestion.snapshot } : {}), ...(imageMetadata.length ? { images: imageMetadata } : {}), ...(carried.length ? { materials: carried } : {}) }).length + 2048;
   if (inputChars > RESEARCH_INPUT_CHAR_LIMIT) throw new Error('问题、历史、局部目标与绘图结构超过 120,000 字符，未发送。请减少本轮内容或新建会话。字符上限不是模型 token 预算。');
-  const request: AIRequest = { id, researchId, conversationId: conversation.id, connectionId, prompt: requestPrompt, context: [], history: historyTurns, createdAt: new Date().toISOString(), status: 'generating', body: '', evidenceIds: [], purpose: 'chat', mode: 'live', ...(retryId ? { retryOf: retryId } : {}), researchRun: { ...(focus ? { focus: structuredClone(focus) } : {}), ...(drawingQuestion ? { drawingQuestion: structuredClone(drawingQuestion) } : {}), ...(chatImages.length ? { chatImages } : {}) } };
+  const request: AIRequest = { id, researchId, conversationId: conversation.id, connectionId, prompt: requestPrompt, context: [], history: historyTurns, createdAt: new Date().toISOString(), status: 'generating', body: '', evidenceIds: [], purpose: 'chat', mode: 'live', ...(retryId ? { retryOf: retryId } : {}), ...(carried.length ? { materials: carried } : {}), researchRun: { sourceDocumentIds, ...(focus ? { focus: structuredClone(focus) } : {}), ...(drawingQuestion ? { drawingQuestion: structuredClone(drawingQuestion) } : {}), ...(chatImages.length ? { chatImages } : {}) } };
   running.set(id, controller);
-  let consumedInput = false, consumedDrawing = false, consumedImages = false;
+  let consumedInput = false, consumedDrawing = false, consumedImages = false, consumedCarried = false;
   workspace.updateData(data => {
     data.requests[id] = request; data.conversations[conversation.id].requestIds.push(id); data.conversations[conversation.id].connectionId = connectionId;
     data.sessions[researchId].agentWorkbenchStarted = true;
@@ -245,8 +473,13 @@ export async function submitResearchRun(researchId: string, prompt: string, retr
       if (!owner.chatImages.length) delete owner.chatImages;
       consumedImages = true;
     }
+    if (carried.length && owner.carried?.some(item => carried.some(sent => sent.id === item.id))) {
+      owner.carried = owner.carried.filter(item => !carried.some(sent => sent.id === item.id));
+      if (!owner.carried.length) delete owner.carried;
+      consumedCarried = true;
+    }
     owner.updatedAt = request.createdAt;
-    if (!owner.title || ['新会话', '新的阅读对话', '阅读对话'].includes(owner.title)) owner.title = request.prompt.slice(0, 36);
+    if (!owner.titleEdited && (!owner.title || ['新会话', '新的阅读对话', '阅读对话'].includes(owner.title))) owner.title = request.prompt.slice(0, 36);
   });
   const current = () => workspace.getGeneration() === generation && workspace.getState().data.requests[id]?.status === 'generating';
   const progress = (text: string) => { if (current()) workspace.updateData(data => { data.requests[id].events = [{ id: uid('event'), kind: 'status', text }]; }); };
@@ -278,10 +511,11 @@ export async function submitResearchRun(researchId: string, prompt: string, retr
     }
     const { sources, summary } = drawingQuestion
       ? { sources: [] as ResearchAgentSource[], summary: `本次附送 ${drawingQuestion.snapshot.elements.length} 个选中元素、${drawingTextLength(drawingQuestion.snapshot)} 字符的文字和结构${drawingQuestion.mode === 'image' ? '及一张局部图片' : '（仅文字模式，Agent 未看图）'}；未追加论文原文。` }
-      : await collectResearchSources(snapshot, researchId, signal, progress, focus?.ref.kind === 'document' ? focus.ref.id : undefined);
+      : await collectResearchSources(snapshot, researchId, signal, progress, priorityId, selectedIds);
     aborted(signal); if (!current()) return id;
     workspace.updateData(data => {
-      data.requests[id].researchRun!.sourceSummary = `${summary}${chatImages.length ? `另附 ${chatImages.length} 张原始图片，图片内容不作为论文原文证据。` : ''}附送当前会话全部 ${history.length} 轮已完成研究对话（历史最多 80,000 字符；单次输入合计最多 120,000 字符，超限会明确提示，不静默截断）。${focus ? '局部对象正文最多发送前 12,000 字符。' : ''}`;
+      data.requests[id].researchRun!.sourceSummary = `${summary}${chatImages.length ? `另附 ${chatImages.length} 张原始图片，图片内容不作为论文原文证据。` : ''}${carried.length ? `另附 ${carried.length} 条从其他讨论带入的结论，仅作参考材料，不作为论文原文证据。` : ''}附送当前会话全部 ${history.length} 轮已完成研究对话（历史最多 80,000 字符；单次输入合计最多 120,000 字符，超限会明确提示，不静默截断）。${focus ? '局部对象正文最多发送前 12,000 字符。' : ''}`;
+      checkSourceMembership(data, researchId, sourceDocumentIds);
       for (const source of sources.filter(source => source.pages.length)) {
         const doc = data.documents[source.id], original = snapshot.documents[source.id];
         if (!data.researches[researchId].documentIds.includes(source.id) || !doc || doc.assetId !== original.assetId || doc.hash !== original.hash) throw new Error('研究资料在准备中发生变化，请重新提交。');
@@ -289,7 +523,7 @@ export async function submitResearchRun(researchId: string, prompt: string, retr
       }
     });
     let artifact: ResearchAgentArtifact | undefined, completed: Extract<ResearchAgentEvent, { type: 'done' }> | undefined;
-    await streamResearchRun({ requestId: id, researchId, connectionId, prompt: request.prompt, sources, history, ...(focus ? { focus } : {}), ...(drawing ? { drawing } : {}), ...(images.length ? { images } : {}) }, signal, event => {
+    await streamResearchRun({ requestId: id, researchId, connectionId, prompt: request.prompt, sources, history, ...(focus ? { focus } : {}), ...(drawing ? { drawing } : {}), ...(images.length ? { images } : {}), ...(carried.length ? { materials: carried } : {}) }, signal, event => {
       if (!current() || signal.aborted) return;
       if (event.type === 'error') throw new Error(event.error);
       if (event.type === 'literature') {
@@ -363,12 +597,13 @@ export async function submitResearchRun(researchId: string, prompt: string, retr
         }
       });
       const saved = workspace.getState().data.requests[id];
-      if (saved && ['error', 'stopped'].includes(saved.status) && !saved.body.trim() && !saved.result && (consumedInput || consumedDrawing || consumedImages)) workspace.updateData(data => {
+      if (saved && ['error', 'stopped'].includes(saved.status) && !saved.body.trim() && !saved.result && (consumedInput || consumedDrawing || consumedImages || consumedCarried)) workspace.updateData(data => {
         const owner = data.conversations[conversation.id];
-        if (!owner || owner.requestIds.at(-1) !== id || (owner.input ?? '') !== '' || owner.drawingQuestion || owner.researchFocus || owner.chatImages?.length) return;
+        if (!owner || owner.requestIds.at(-1) !== id || (owner.input ?? '') !== '' || owner.drawingQuestion || owner.researchFocus || owner.chatImages?.length || owner.carried?.length) return;
         if (consumedInput) owner.input = prompt;
         if (consumedDrawing) owner.drawingQuestion = structuredClone(drawingQuestion);
         if (consumedImages) owner.chatImages = structuredClone(chatImages);
+        if (consumedCarried) owner.carried = structuredClone(carried);
       });
       workspace.retrySave();
       try { await workspace.flushSave(); } catch { /* The shared save indicator retains the failure and retry action. */ }

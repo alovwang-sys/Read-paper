@@ -8,7 +8,13 @@ export type WorkspaceScope =
   | { kind: 'research'; researchId: string }
   | { kind: 'library' };
 export type CollectionId = 'documents' | 'cards';
-export type ResearchViewId = 'home' | 'sources' | 'excerpts' | 'cards' | 'boards' | 'drafts';
+export const researchViewTitles = {
+  home: '研究主页', sources: '资料', excerpts: '摘录', cards: '卡片',
+  boards: '白板', drafts: '文稿', outputs: '研究成果',
+} as const;
+export type ResearchViewId = keyof typeof researchViewTitles;
+export const isResearchViewId = (id: unknown): id is ResearchViewId =>
+  typeof id === 'string' && Object.hasOwn(researchViewTitles, id);
 export type LibraryFilter = 'all' | 'unassigned' | 'research';
 export type PanelMode = 'excerpts' | 'cards' | 'ai';
 export type Research = {
@@ -87,9 +93,44 @@ export type PaperDocument = {
   updatedAt?: string;
   readingStatus: 'unread' | 'reading' | 'skimmed' | 'read';
   textStatus: 'pending' | 'ready' | 'empty' | 'error';
+  paperBrief?: PaperBrief;
   discovery?: LiteratureCandidate;
 };
+export type TextSourceAnchor = { start: number; end: number; prefix?: string; suffix?: string };
+export type PaperBrief = {
+  key: string;
+  documentId: string;
+  documentHash: string;
+  version: number;
+  schema: 1;
+  extractionVersion: string;
+  status: 'preparing' | 'ready' | 'error';
+  body: string;
+  pageIndices: number[];
+  totalPages: number;
+  truncatedPageIndices: number[];
+  createdAt: string;
+  connectionId: AIConnectionId;
+  model?: string;
+  error?: string;
+};
+export type PaperBriefSnapshot = Omit<PaperBrief, 'status' | 'error'>;
+export type ReaderOperation = 'question' | 'translation' | 'summary';
+export type ReaderManualAction = { id: string; kind: 'excerpt' | 'highlight' | 'card'; createdAt: string; refId?: string };
+export type ReaderActivity = {
+  id: string;
+  kind: ReaderOperation | ReaderManualAction['kind'];
+  createdAt: string;
+  status: AIRequest['status'] | 'draft';
+  conversationId?: string;
+  requestId?: string;
+  draftId?: string;
+  cardId?: string;
+  body?: string;
+  error?: string;
+};
 export type Evidence = {
+  selectionGroupId?: string;
   contextOnly?: boolean;
   annotationHidden?: boolean;
   researchId?: string;
@@ -103,6 +144,8 @@ export type Evidence = {
   printedPage?: string;
   kind?: 'text' | 'region';
   region?: RegionSource;
+  textAnchor?: TextSourceAnchor;
+  readerActions?: ReaderManualAction[];
 };
 export type RegionSource = {
   assetId: string;
@@ -211,7 +254,9 @@ export type BoardChange = {
   restores?: string;
   createdCards?: Card[];
 };
+export type OutputBlock = { id: string; start: number; end: number; x: number; y: number; links?: string[] };
 export type Draft = {
+  canvas?: { boardId: string; origin: 'draft' | 'board'; view: 'draft' | 'board'; blocks: OutputBlock[] };
   id: string;
   researchId: string;
   title: string;
@@ -236,6 +281,7 @@ export type PanelState = {
   pinned: boolean;
   history: ResourceRef[];
   anchor?: ResourceAnchor;
+  mainChat?: boolean;
   aiView?: 'chat' | 'history' | 'draft' | 'source';
   aiMode?: 'live' | 'demo';
   aiDraftId?: string;
@@ -251,6 +297,9 @@ export type ResourceAnchor = {
   citationNumber?: number;
 };
 export type Session = {
+  discussionGroups?: Record<string, boolean>;
+  boardTitleDrafts?: Record<string, string>;
+  agentChat?: { mode: 'main' | 'side' | 'float' | 'closed'; rect?: { left: number; top: number; width: number; height: number } };
   documentInfoId?: string;
   sourcePreview?: { candidate: SourceCandidate; discovery?: SourceDiscovery };
   active: WorkspaceViewRef;
@@ -296,7 +345,7 @@ export type ContextSnapshot = {
 };
 export type ResearchMaterial = {
   id: string;
-  kind: 'background' | 'card_note' | 'abstract';
+  kind: 'background' | 'card_note' | 'abstract' | 'discussion';
   title: string;
   text: string;
   version: string;
@@ -475,7 +524,7 @@ export type AIRequest = {
   body: string;
   evidenceIds: string[];
   error?: string;
-  purpose?: 'chat' | 'card' | 'revision';
+  purpose?: 'chat' | 'card' | 'revision' | 'brief';
   history?: AIHistoryTurn[];
   historyRequestIds?: string[];
   model?: string;
@@ -503,8 +552,13 @@ export type AIRequest = {
   boardProposal?: BoardPlan;
   boardApplyError?: string;
   materials?: ResearchMaterial[];
+  readerOperation?: ReaderOperation;
+  readerEvidenceId?: string;
+  paperBrief?: PaperBriefSnapshot;
+  paperBriefState?: 'preparing' | 'selection-only' | 'error';
   boardResearch?: BoardResearchOrigin & { focus: ResourceRef[] };
   researchRun?: {
+    sourceDocumentIds?: string[];
     chatImages?: ChatImageAttachment[];
     literatureSearches?: import('./research-agent').ResearchLiteratureSearch[];
     drawingQuestion?: DrawingQuestion;
@@ -517,19 +571,24 @@ export type AIRequest = {
   };
 };
 export type Conversation = {
+  origin?: { kind: 'fork'; requestId: string; historyIds: string[] } | { kind: 'aside'; requestId: string };
   id: string;
   researchId: string;
   contextIds: string[];
   requestIds: string[];
   input?: string;
+  /** Undefined follows research order. An explicit list stays with this conversation. */
+  sourceDocumentIds?: string[];
   researchFocus?: { ref: ResourceRef; title: string; body: string };
   drawingQuestion?: DrawingQuestion;
   chatImages?: ChatImageAttachment[];
   researchScrollTop?: number;
   title?: string;
+  titleEdited?: boolean;
   createdAt?: string;
   updatedAt?: string;
   archived?: boolean;
+  deletedAt?: string;
   historyRange?: 'all' | 'latest' | 'none' | 'guided' | 'selected';
   historyRequestIds?: string[];
   boardResearch?: BoardResearchState;
@@ -547,8 +606,15 @@ export type Conversation = {
   sentContext?: ContextSnapshot[];
   skills?: AgentSkill[];
   codex?: CodexSettings;
-  inlineSource?: { documentId: string; pageIndex: number; evidenceId: string; draftId?: string; promoted?: boolean };
+  inlineSource?: { documentId: string; pageIndex: number; evidenceId: string; evidenceIds?: string[]; draftId?: string; promoted?: boolean; operation?: ReaderOperation };
+  paperBrief?: PaperBriefSnapshot;
   boardSkill?: { boardId: string; scope: 'board' | 'research'; allowNewCards?: boolean };
+  /** The card or board this thread discusses; asking from it again continues here. */
+  anchor?: { kind: 'card' | 'board'; id: string };
+  /** An anchored thread lifted into the main list; it stays linked to its card or board. */
+  promoted?: boolean;
+  /** Answers carried in from other discussions, sent with the next question as data, not evidence. */
+  carried?: ResearchMaterial[];
   boardSuggestionRequestId?: string;
   boardSuggestionDismissed?: boolean;
 };
