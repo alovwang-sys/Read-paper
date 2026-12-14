@@ -4,7 +4,7 @@
 
 **自绘图也可以继续问 Agent：** 在 Agent 工作台的白板“绘图”中框选内容，点击“问 Agent”即进入对应讨论并聚焦输入框：只选一张卡片时进入这张卡片的讨论（已有则继续），其他选择进入本白板的讨论；选区预览附在输入框上，核对后输入问题发送。这类讨论和原文旁问答不挤占左栏会话列表，收在下方"讨论"分组里，卡片和白板也会显示讨论轮数，点一下就能回到讨论。输入框上方标明"将发到"哪里，可一次改成新开讨论或发到某个研究会话，只移动未发送内容。讨论可"升为研究会话"进入主列表；讨论里的回答可"带入会话"，连同出处作为参考材料随下一问发送，两边历史不合并。14 天没有活动的研究会话自动收进"更早"，搜索时仍全部列出。规则见[会话归属](docs/agent-native-evolution/conversation-redesign/conversation-model.md)；不强制建卡片，不追加研究 PDF。当前图片链已实测本机 Codex，其他连接按实际能力提示。历史保存当轮图片与所选卡片正文，修改画布后仍可重试。[实际能力与验收](docs/agent-native-evolution/implementation/drawing-agent/README.md)
 
-默认提供 **连续研究工作区**：左侧紧凑会话列表，同一段问答可在完整视图、资源侧边和浮窗之间移动，草稿与历史保持；阅读时选中文字或区域，可就地提问、翻译或整理摘要卡片，原处回查记录。固定顶栏“卡片与摘录”打开独立笔记浮窗，不必滚到论文底部。已连接的本机 Codex 可查阅本研究 PDF 并形成带引用草稿，原标签分屏、Excalidraw 与经典工作台保留。其他连接沿用实际能力，不宣称具有 Codex 的研究工具。[本轮实现与验证边界](docs/verification/continuous-workspace/README.md)。
+默认提供 **研究工作区**。在左侧项目中打开对话、资料或研究成果。阅读时可用右侧伴读查看笔记和提问，切到完整对话会保留草稿。选中原文可以就地提问、翻译或整理摘要卡片。点研究成果旁的「＋」直接写正文，切换画布整理同一份内容。[操作与验证](docs/verification/research-knowledge/README.md)
 
 2026-10-24 源码修复：原文旁提问的文章简要独立生成，不再误触卡片格式校验；简要暂不可用时自动仅按原选区继续，并明确显示实际范围。停止无回答会恢复空输入，后来草稿保留，停止点击不会误触重新发送。[专项验证](docs/verification/reader-brief-failure/README.md)。此改动已编入本机0.1.19，已安装并验证原资料恢复。
 
@@ -16,13 +16,13 @@ Papertrail 是面向个人研究者的本地论文研究工作台。围绕一个
 
 **个人非商业使用免费；任何商业使用须事先获得作者 alovwang-sys 的书面许可。** 完整条款见 [LICENSE](LICENSE)。
 
-![Papertrail 实际工作台：左侧研究导航、中央 PDF、右侧 Codex 与研究目录](docs/verification/research-directory/implemented-pdf-codex-1440.jpg)
+![Papertrail 实际工作台，左侧研究项目、中央 PDF、右侧 AI 伴读](docs/verification/research-knowledge/screenshots/desktop-resource-chat-1280.png)
 
 *截图来自实际工作台，论文是项目自制测试材料；不是设计原型或真实研究成果。*
 
 ## 下载安装
 
-从 [GitHub Releases](https://github.com/alovwang-sys/Read-paper/releases) 选择已公开的技术预览，在 **Assets** 下载对应安装包。当前源码版本为 **0.1.19**，已生成包含跨页选择与三项界面修复的 macOS Apple 芯片本机试用包，详见[打包验证](docs/verification/local-build-0.1.19/README.md)。随后按用户要求已安装到本机并验证正常退出／重启与原资料恢复，见[安装记录](docs/verification/local-build-0.1.19/local-install.md)；未公开发布新的 GitHub Release。此前本机版本见[v0.1.18说明](docs/releases/v0.1.18.md)，公开版本与附件以对应 GitHub Release 为准。
+从 [GitHub Releases](https://github.com/alovwang-sys/Read-paper/releases) 选择已公开的技术预览，在 **Assets** 下载对应安装包。当前源码版本为 **0.1.20**，包含研究项目目录、对话分支、正文与画布联动。已在 macOS Apple 芯片上生成并验证本地 DMG 与 ZIP，详见[打包与交互验证](docs/verification/research-knowledge/README.md)。公开版本及可下载平台以 GitHub Releases 实际附件为准。
 
 | 你的设备 | 选择的文件 | 安装方式 |
 | --- | --- | --- |

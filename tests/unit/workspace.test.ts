@@ -94,6 +94,26 @@ describe('工作台共享实体与会话', () => {
     expect(() => linkCard(data, 'research-b', 'card-a')).toThrow(/引用/);
     expect(data.researches['research-b'].cardIds).toEqual([]);
   });
+  it('主区对话按项目恢复，打开成果时同一对话自动移到右侧', async () => {
+    const scope = { kind: 'research' as const, researchId: 'research-a' };
+    workspace.showMainChat();
+    const snapshot = structuredClone(workspace.getState().data);
+    vi.mocked(loadWorkspace).mockResolvedValue(migrateWorkspace(snapshot));
+    await workspace.load();
+    workspace.switchResearch('research-b');
+    expect(workspace.getState().data.sessions['research-b'].panel.mainChat).toBeUndefined();
+    workspace.switchResearch('research-a');
+    const session = () => workspace.getState().data.sessions['research-a'];
+    expect(session().panel).toMatchObject({ mode: 'ai', open: false, mainChat: true });
+    const id = session().activeConversationId;
+    workspace.openResource({ kind: 'draft', id: 'draft-a' }, { scope, target: 'main' });
+    expect(session().activeConversationId).toBe(id);
+    expect(session().panel).toMatchObject({ mode: 'ai', open: true });
+    expect(session().panel.mainChat).toBeUndefined();
+    workspace.setPanel('ai', false);
+    expect(session().panel.mainChat).toBeUndefined();
+  });
+
   it('打开资源去重，右侧不替换主区，按研究恢复阅读和面板', () => {
     const scope = { kind: 'research' as const, researchId: 'research-a' };
     workspace.openResource(

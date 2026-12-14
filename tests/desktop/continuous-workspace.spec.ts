@@ -2,7 +2,15 @@ import { expect, test, _electron, type ElectronApplication, type Page } from '@p
 import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
-import { chat, composer, controlledSeed, inline, installControlledServices, main, openSeedPaper, paperTitle, primaryId, readData, saved, screenshot, selectPassage, selectionMenu } from '../../docs/verification/continuous-workspace/harness';
+import { controlledSeed, inline, installControlledServices, main, paperTitle, primaryId, readData, saved, selectPassage, selectionMenu } from '../../docs/verification/continuous-workspace/harness';
+
+const evidence = 'test-results-desktop/workspace';
+const chat = (page: Page) => page.getByRole('complementary', { name: '伴读面板' });
+const composer = (page: Page) => page.getByRole('textbox', { name: '研究目标', exact: true });
+async function screenshot(page: Page, file: string) {
+  await saved(page);
+  await page.screenshot({ path: `${evidence}/${file}` });
+}
 
 const root = resolve(`out/Papertrail-${process.platform}-${process.arch}`);
 const executablePath = process.env.PAPERTRAIL_EXECUTABLE || (process.platform === 'darwin'
@@ -25,9 +33,15 @@ async function fixture() {
     async launch(initialize = true, seed?: ReturnType<typeof controlledSeed>) {
       app = await _electron.launch({ executablePath, env, timeout: 60_000 });
       const page = await app.firstWindow();
+      seed ??= controlledSeed();
+      Object.assign(seed.sessions['research-a'].panel, { open: true, mode: 'ai', aiView: 'chat' });
       const controlled = await installControlledServices(page, { initialize, seed }); runs.push(controlled);
       await page.setViewportSize({ width: 1440, height: 900 });
-      await page.reload(); await openSeedPaper(page);
+      await page.reload(); await expect(main(page).locator('.pdf-text-layer span').filter({ hasText: 'This self-authored fixture describes' }).first()).toBeVisible();
+      await expect(main(page).locator('.pdf-page-loading')).toHaveCount(0);
+      await expect(chat(page).getByRole('tab', { name: 'AI 伴读' })).toHaveAttribute('aria-selected', 'true');
+      await expect(composer(page)).toBeVisible();
+      await saved(page);
       expect(page.url()).toBe('papertrail://app/');
       expect(await app.evaluate(({ app }) => app.getPath('userData'))).toBe(userData);
       expect(await app.evaluate(({ app }) => app.getVersion())).toBe(JSON.parse(await readFile('package.json', 'utf8')).version);
@@ -62,9 +76,9 @@ test('打包桌面：原文旁直接收到回答，同一会话换位置与草�
     await expect(main(page).locator('.pdf-reader')).toBeVisible();
     expect(controlled.researchCalls).toHaveLength(1);
     await composer(page).fill('退出前最后一条尚未发送的桌面草稿');
-    for (const [button, mode] of [['浮窗聊天', 'float'], ['展开聊天', 'main'], ['侧边聊天', 'side']]) {
-      await chat(page).getByRole('button', { name: button, exact: true }).click();
-      await expect(chat(page)).toHaveAttribute('data-chat-mode', mode);
+    for (const button of ['只看对话', '切回右侧伴读']) {
+      await page.getByRole('button', { name: button, exact: true }).click();
+      await expect(page.locator('.companion-ai-wrap.is-fullscreen')).toHaveCount(button === '只看对话' ? 1 : 0);
       await expect(composer(page)).toHaveValue('退出前最后一条尚未发送的桌面草稿');
       await expect(composer(page)).toHaveCount(1);
     }
@@ -80,7 +94,7 @@ test('打包桌面：原文旁直接收到回答，同一会话换位置与草�
     await expect(chat(page)).toContainText('受控研究回答 1');
     const restored = await readData(page);
     expect(restored.sessions['research-a'].activeConversationId).toBe(primaryId);
-    expect(restored.sessions['research-a'].agentChat?.mode).toBe('side');
+    expect(restored.sessions['research-a'].panel).toMatchObject({ open: true, mode: 'ai' });
     expect(restored.conversations[primaryId].requestIds).toHaveLength(1);
     await screenshot(page, 'desktop-restarted-conversation.png');
   } finally { await f.dispose(); }
@@ -123,12 +137,13 @@ test('打包桌面：真实原文字形选区翻译、摘要存卡与原位活�
 
 test('打包桌面：手动命名不被首问覆盖，取消改名与正常退出后保留会话和草稿', async () => {
   const f = await fixture();
-  const evidence = 'docs/verification/conversation-renaming/screenshots';
   try {
     let { page, controlled } = await f.launch();
     const before = await readData(page), id = before.sessions['research-a'].activeConversationId!;
     const draft = '桌面改名后仍保留的未发送草稿';
     await composer(page).fill(draft);
+    const more = () => chat(page).getByRole('button', { name: '对话更多操作' });
+    await more().click();
     await chat(page).getByRole('button', { name: `重命名会话：${before.conversations[id].title}`, exact: true }).click();
     const rename = () => page.getByRole('dialog', { name: '重命名会话', exact: true });
     await rename().getByLabel('会话名称', { exact: true }).fill('新会话');
@@ -141,11 +156,12 @@ test('打包桌面：手动命名不被首问覆盖，取消改名与正常退�
     expect(renamed.sessions['research-a'].activeConversationId).toBe(id);
     expect(renamed.conversations[id]).toEqual({ ...before.conversations[id], input: draft, title: '新会话', titleEdited: true });
 
+    await more().click();
     await chat(page).getByRole('button', { name: '重命名会话：新会话', exact: true }).click();
     await rename().getByLabel('会话名称', { exact: true }).fill('不应保存的名称');
     await rename().getByLabel('会话名称', { exact: true }).press('Escape');
     await expect(rename()).toHaveCount(0);
-    await expect(chat(page).getByRole('button', { name: '重命名会话：新会话', exact: true })).toBeFocused();
+    await expect(more()).toBeFocused();
     await expect(composer(page)).toHaveValue(draft);
     expect((await readData(page)).conversations[id]).toEqual(renamed.conversations[id]);
 
@@ -178,33 +194,25 @@ test('打包桌面：手动命名不被首问覆盖，取消改名与正常退�
   } finally { await f.dispose(); }
 });
 
-test('打包桌面：白板列表主体、名称与来源讨论折叠在正常退出重启后保留', async () => {
+test('打包桌面：成果列表主体、名称与关联讨论草稿在正常退出重启后保留', async () => {
   const f = await fixture(), seed = controlledSeed();
   const title = '本机试用：跨页证据与论证', discussion = '桌面白板试用讨论', draft = '重启后保留的白板讨论草稿';
-  const evidence = 'docs/verification/local-build-0.1.19/screenshots';
   Object.assign(seed.conversations[primaryId], { anchor: { kind: 'board', id: 'board-a' }, title: discussion, titleEdited: true, input: draft });
   try {
     let { page, controlled } = await f.launch(true, seed);
-    const sourceGroup = () => page.locator('[data-discussion-group="board:board-a"]');
-    const sourceToggle = () => sourceGroup().getByRole('button', { name: /^切换来源讨论：/ });
-    await expect(sourceToggle()).toHaveAttribute('aria-expanded', 'true');
-    await sourceToggle().click(); await expect(sourceToggle()).toHaveAttribute('aria-expanded', 'false');
     const before = await readData(page);
-    await page.locator('.sidebar').getByText('浏览研究内容', { exact: true }).click();
-    await page.locator('.sidebar').getByRole('button', { name: '白板', exact: true }).click();
+    await page.locator('.sidebar').getByRole('button', { name: '研究成果', exact: true }).click();
     const open = main(page).locator('.resource-list-row').getByRole('button', { name: seed.boards['board-a'].title, exact: true });
     await expect(open).toBeVisible();
     const box = (await open.boundingBox())!;
     await open.click({ position: { x: box.width - 5, y: box.height - 5 } });
-    await main(page).getByRole('button', { name: `重命名白板：${seed.boards['board-a'].title}`, exact: true }).click();
-    const rename = page.getByRole('dialog', { name: '重命名白板', exact: true });
-    await rename.getByLabel('白板名称', { exact: true }).fill(title);
-    await rename.getByLabel('白板名称', { exact: true }).press('Enter');
+    await main(page).getByRole('button', { name: `重命名成果：${seed.boards['board-a'].title}`, exact: true }).click();
+    const rename = page.getByRole('dialog', { name: '重命名成果', exact: true });
+    await rename.getByLabel('成果名称', { exact: true }).fill(title);
+    await rename.getByLabel('成果名称', { exact: true }).press('Enter');
     await expect(rename).toHaveCount(0); await saved(page);
     await expect(main(page).getByRole('tab', { name: title, exact: true })).toBeVisible();
-    await expect(sourceToggle()).toHaveAttribute('aria-label', `切换来源讨论：${title}`);
-    await expect(sourceToggle()).toHaveAttribute('aria-expanded', 'false');
-    await expect(sourceGroup().getByRole('button', { name: `打开讨论：${discussion}`, exact: true })).toHaveCount(0);
+    await expect(page.locator('.sidebar').getByRole('button', { name: title, exact: true })).toBeVisible();
     const renamed = await readData(page);
     expect(renamed.boards['board-a']).toEqual({ ...before.boards['board-a'], title });
     expect(renamed.boards['board-b']).toEqual(before.boards['board-b']);
@@ -221,13 +229,11 @@ test('打包桌面：白板列表主体、名称与来源讨论折叠在正常�
     ({ page, controlled } = await f.launch(false));
     const restored = await readData(page);
     expect(restored.boards['board-a']).toEqual(renamed.boards['board-a']);
-    expect(restored.sessions['research-a'].discussionGroups?.['board:board-a']).toBe(false);
+    expect(restored.conversations[primaryId].anchor).toEqual({ kind: 'board', id: 'board-a' });
     expect(restored.conversations[primaryId]).toEqual(renamed.conversations[primaryId]);
     await expect(composer(page)).toHaveValue(draft);
-    await expect(sourceToggle()).toHaveAttribute('aria-expanded', 'false');
     await main(page).getByRole('tab', { name: title, exact: true }).click();
-    await expect(main(page).getByRole('button', { name: `重命名白板：${title}`, exact: true })).toBeVisible();
-    await expect(sourceToggle()).toHaveAttribute('aria-expanded', 'false');
+    await expect(main(page).getByRole('button', { name: `重命名成果：${title}`, exact: true })).toBeVisible();
     await saved(page); await page.screenshot({ path: `${evidence}/desktop-board-after-restart.png` });
     expect(controlled.researchCalls).toHaveLength(0); expect(controlled.localCalls).toHaveLength(0);
   } finally { await f.dispose(); }

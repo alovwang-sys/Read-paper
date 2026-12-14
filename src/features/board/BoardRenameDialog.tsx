@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { useWorkspace } from '../../services/workspace';
+import { resourceTitle, useWorkspace } from '../../services/workspace';
 import { ManagementDialog } from '../ai/ConversationManagement';
 
 export function BoardRenameDialog({ boardId, onClose }: { boardId: string; onClose: () => void }) {
   const { data, actions } = useWorkspace();
   const board = data.boards[boardId];
-  const [name, setName] = useState(() => data.sessions[board?.researchId ?? '']?.boardTitleDrafts?.[boardId] ?? board?.title ?? '');
+  const [name, setName] = useState(() => data.sessions[board?.researchId ?? '']?.boardTitleDrafts?.[boardId] ?? (board ? resourceTitle(data, { kind: 'board', id: boardId }) : ''));
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const composing = useRef(false), pending = useRef(false), mounted = useRef(true);
@@ -17,7 +17,7 @@ export function BoardRenameDialog({ boardId, onClose }: { boardId: string; onClo
     try {
       actions.updateData(next => {
         const session = next.sessions[researchId];
-        if (!session || next.boards[boardId]?.researchId !== researchId) throw new Error('白板或所属研究已不存在，输入已保留。');
+        if (!session || next.boards[boardId]?.researchId !== researchId) throw new Error('成果或所属研究已不存在，输入已保留。');
         (session.boardTitleDrafts ??= {})[boardId] = value;
       });
       setError('');
@@ -42,9 +42,9 @@ export function BoardRenameDialog({ boardId, onClose }: { boardId: string; onClo
     }
   }
   const close = () => { if (!pending.current) onClose(); };
-  return <ManagementDialog title="重命名白板" closeLabel="取消重命名白板" onClose={close}>
+  return <ManagementDialog title="重命名成果" closeLabel="取消重命名成果" onClose={close}>
     <form className="conversation-rename-form" onSubmit={event => { event.preventDefault(); void save(); }}>
-      <label>白板名称<input data-dialog-autofocus value={name} maxLength={160} disabled={saving} onChange={event => change(event.target.value)} onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }} onKeyDown={event => {
+      <label>成果名称<input data-dialog-autofocus value={name} maxLength={160} disabled={saving} onChange={event => change(event.target.value)} onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }} onKeyDown={event => {
         if ((composing.current || event.nativeEvent.isComposing || event.keyCode === 229) && (event.key === 'Enter' || event.key === 'Escape')) { event.preventDefault(); event.stopPropagation(); }
       }}/></label>
       {error && <p className="conversation-management-error" role="alert">{error}</p>}

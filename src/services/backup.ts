@@ -1,3 +1,4 @@
+import { isResearchViewId } from '../domain/types';
 import { validateReaderContext } from '../domain/reader-context';
 import { strFromU8, strToU8, unzipSync, zipSync, type UnzipFileInfo } from 'fflate';
 import { migrateWorkspace } from '../data/migrations';
@@ -107,11 +108,10 @@ function validateReferences(data: WorkspaceData): Map<string, Set<string>> {
     expected.add(hash);
     hashes.set(id, expected);
   };
-  const views = ['home', 'sources', 'excerpts', 'cards', 'boards', 'drafts'];
   const ref = (value: Session['active']) => {
     requireValid(object(value) && typeof value.kind === 'string', '资源入口损坏');
     const collections = { research: data.researches, document: data.documents, card: data.cards, board: data.boards, draft: data.drafts };
-    if (value.kind === 'researchView') requireValid(views.includes(value.id), '研究页面入口损坏');
+    if (value.kind === 'researchView') requireValid(isResearchViewId(value.id), '研究页面入口损坏');
     else if (value.kind === 'sourcePreview') requireValid(typeof value.id === 'string' && value.id.length > 0 && value.id.length <= 300, '来源预览入口损坏');
     else if (value.kind === 'collection') requireValid(['documents', 'cards'].includes(value.id), '集合入口损坏');
     else requireValid(has(collections, value.kind) && has(collections[value.kind], value.id), '引用的资源缺失');
@@ -246,7 +246,7 @@ function validateReferences(data: WorkspaceData): Map<string, Set<string>> {
   for (const [key, session] of Object.entries(data.sessions)) {
     requireValid(key === 'library' || has(data.researches, key), '工作区所属研究缺失');
     ref(session.active);
-    requireValid(session.researchView === undefined || views.includes(session.researchView), '研究页面损坏');
+    requireValid(session.researchView === undefined || isResearchViewId(session.researchView), '研究页面损坏');
     requireValid(session.libraryFilter === undefined || ['all', 'unassigned', 'research'].includes(session.libraryFilter), '资料库筛选损坏');
     requireValid(session.libraryResearchId === undefined || has(data.researches, session.libraryResearchId), '资料库关联研究缺失');
     requireValid(session.recentItems === undefined || Array.isArray(session.recentItems), '最近资源列表损坏');

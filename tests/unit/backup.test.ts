@@ -4,6 +4,7 @@ import { createSeed } from '../../src/data/seed';
 import { migrateWorkspace } from '../../src/data/migrations';
 import { ensurePaneLayout, paneGroups, syncPaneSession } from '../../src/services/panes';
 import { contentHash } from '../../src/data/storage';
+import { arrangeParagraphs } from '../../src/domain/output';
 import { hasFullText } from '../../src/domain/knowledge';
 import { captureBoardContext, recordBoardChanges } from '../../src/domain/board-history';
 import type { CardProvenance, ContextSnapshot, LiteratureCandidate, RegionSource, ResearchMaterial, WorkspaceData } from '../../src/domain/types';
@@ -75,6 +76,48 @@ function boardResearchFixture(data: WorkspaceData) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('完整工作区备份', () => {
+  it('归档原对话后备份，分支仍指向原回答，坏链接拒绝导入', async () => {
+    const { data, assets } = await fixture();
+    const parent = data.conversations['conversation-research-a'];
+    parent.archived = true;
+    parent.requestIds = ['answer'];
+    data.requests.answer = { id: 'answer', conversationId: parent.id, researchId: parent.researchId, prompt: '条件', body: '判断',
+      status: 'done', createdAt: '2026-12-12', evidenceIds: [], context: [], researchRun: { sourceDocumentIds: ['paper-a'] } };
+    data.conversations.child = { ...parent, id: 'child', archived: false, input: '保留草稿', requestIds: [],
+      origin: { kind: 'fork', requestId: 'answer', historyIds: ['answer'] } };
+    data.sessions[parent.researchId].activeConversationId = 'child';
+    const { data: restored } = await readWorkspaceBackup(await createWorkspaceBackup(data, assets));
+    expect(restored.conversations.child).toMatchObject({ input: '保留草稿', requestIds: [], origin: data.conversations.child.origin });
+    expect(restored.conversations[parent.id].archived).toBe(true);
+    delete restored.requests.answer;
+    expect(() => migrateWorkspace(restored)).toThrow(/对话来源/);
+  });
+
+  it('成果正文、画布位置和连线一起恢复，保留关联的证据', async () => {
+    const { data, assets } = await fixture();
+    const draft = data.drafts['draft-a'];
+    draft.body += '\n\n第二个判断 [2]';
+    const blocks = arrangeParagraphs(draft.body, 100);
+    blocks[1].x = 710;
+    blocks[0].links = [blocks[1].id];
+    draft.canvas = { boardId: 'board-a', origin: 'draft', view: 'board', blocks };
+    const { data: restored } = await readWorkspaceBackup(await createWorkspaceBackup(data, assets));
+    expect(restored.drafts[draft.id]).toEqual(draft);
+    expect(restored.evidence[draft.evidenceIds[1]]).toEqual(data.evidence[draft.evidenceIds[1]]);
+  });
+
+  it('恢复研究成果标签时保留当前项目及旧工作区', async () => {
+    const { data, assets } = await fixture();
+    const session = data.sessions['research-a'];
+    session.active = { kind: 'researchView', id: 'outputs' };
+    session.researchView = 'outputs';
+    ensurePaneLayout(session, 'research-a');
+    const { data: restored } = await readWorkspaceBackup(await createWorkspaceBackup(data, assets));
+    expect(restored.sessions['research-a'].active).toEqual(session.active);
+    expect(restored.sessions['research-a'].researchView).toBe('outputs');
+    expect(restored.sessions['research-b'].active).toEqual(data.sessions['research-b'].active);
+  });
+
   it('局部问题、焦点、分类型材料、检索记录和两类草稿经 ZIP 完整保留，摘要不要求 PDF 资产', async () => {
     const { data, assets } = await fixture();
     const { conversation } = boardResearchFixture(data);

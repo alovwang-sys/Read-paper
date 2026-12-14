@@ -3,6 +3,8 @@ import {
   ArrowUpRight,
   BookOpen,
   Download,
+  Ellipsis,
+  Eye,
   FileText,
   History,
   Plus,
@@ -10,6 +12,9 @@ import {
   X,
 } from 'lucide-react';
 import { usePaneViewState, useWorkspace, validateEvidence } from '../../services/workspace';
+import { outputTitle } from '../../domain/output';
+import { OutputSwitch } from '../research/OutputSwitch';
+import { canvasMaterials } from '../../services/output';
 import { useEditorViewState } from '../editor/useEditorViewState';
 import {
   draftConversationSources,
@@ -34,6 +39,18 @@ export function WritingView({ draftId }: { draftId: string }) {
   const titleView = useEditorViewState<HTMLInputElement>(`draft:${draftId}:title`);
   const bodyView = useEditorViewState<HTMLTextAreaElement>(`draft:${draftId}:body`);
   const editor = bodyView.ref;
+  const more = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    function close(event: Event) {
+      if (more.current && !more.current.contains(event.target as Node)) more.current.open = false;
+    }
+    document.addEventListener('pointerdown', close);
+    document.addEventListener('focusin', close);
+    return () => {
+      document.removeEventListener('pointerdown', close);
+      document.removeEventListener('focusin', close);
+    };
+  }, []);
   const scroll = useRef<HTMLDivElement>(null);
   const scrollFrame = useRef<number>(undefined);
   const persistScroll = useRef(() => {});
@@ -57,8 +74,8 @@ export function WritingView({ draftId }: { draftId: string }) {
     return (
       <div className="empty-state">
         <FileText />
-        <h2>结论稿已缺失</h2>
-        <p>请从研究概览打开其他结论稿。</p>
+        <h2>成果已缺失</h2>
+        <p>请从研究主页打开其他成果。</p>
       </div>
     );
   const research = data.researches[draft.researchId];
@@ -69,6 +86,8 @@ export function WritingView({ draftId }: { draftId: string }) {
     validationError =
       problem instanceof Error ? problem.message : '引用校验失败';
   }
+  const pending = draft.canvas ? canvasMaterials(data, draft.canvas.boardId).filter(ref =>
+    ref.kind === 'document' || !draft.cardRefs?.some(item => item.cardId === ref.id)) : [];
   const cards = Object.values(data.cards).filter((card) =>
     `${card.title} ${card.body}`.toLowerCase().includes(query.toLowerCase()),
   );
@@ -118,7 +137,7 @@ export function WritingView({ draftId }: { draftId: string }) {
       );
       const anchor = document.createElement('a');
       anchor.href = url;
-      anchor.download = `${draft.title.replace(/[\\/:*?"<>|]/g, '-').trim() || '研究结论'}.md`;
+      anchor.download = `${outputTitle(draft).replace(/[\\/:*?"<>|]/g, '-').trim() || '研究结论'}.md`;
       anchor.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
       setError('');
@@ -132,38 +151,30 @@ export function WritingView({ draftId }: { draftId: string }) {
 
   return (
     <div className="writing-view">
-      <div className="toolbar writing-toolbar">
-        <div className="writing-toolbar-label">
-          <FileText size={16} />
-          <span>结论稿</span>
-          <span className="muted">· 自动保存</span>
-        </div>
-        <button
-          className="button"
-          onClick={() => {
-            setPickerOpen(!pickerOpen);
-            setError('');
-          }}
-          aria-expanded={pickerOpen}
-        >
-          <Plus size={15} />
-          插入卡片引用
-        </button>
-        <button className="button" aria-pressed={preview} onClick={() => setPreview(!preview)}>{preview ? '编辑正文' : '预览引用'}</button>
-        <button
-          className="button primary"
-          onClick={download}
-          disabled={!!validationError}
-        >
-          <Download size={15} />
-          导出 Markdown
-        </button>
+      <div className="output-toolbar">
+        <span className="output-context">{research?.title}</span>
+        {preview ? <button className="text-button" onClick={() => setPreview(false)}>编辑正文</button> :
+          <button className="text-button" aria-label="插入卡片引用" onClick={() => { setPickerOpen(!pickerOpen); setError(''); }} aria-expanded={pickerOpen}>
+            <Plus size={15}/>引用
+          </button>}
+        <OutputSwitch current={{ kind: 'draft', id: draftId }}/>
+        <details className="output-more" ref={more} onKeyDown={event => {
+          if (event.key === 'Escape' && more.current?.open) {
+            event.stopPropagation();
+            more.current.open = false;
+            more.current.querySelector('summary')?.focus();
+          }
+        }}>
+          <summary aria-label="成果更多操作" title="更多操作"><Ellipsis size={18}/></summary>
+          <div className="output-options" onClick={() => { if (more.current) more.current.open = false; }}>
+            <button onClick={() => { setPickerOpen(false); setPreview(!preview); }}><Eye size={15}/>{preview ? '编辑正文' : '预览引用'}</button>
+            <button onClick={() => { titleView.ref.current?.focus(); titleView.ref.current?.select(); }}><FileText size={15}/>重命名</button>
+            <button onClick={download} disabled={!!validationError}><Download size={15}/>导出 Markdown</button>
+          </div>
+        </details>
       </div>
       <div className="writing-scroll" ref={scroll} onScroll={() => { if (scrollFrame.current !== undefined) cancelAnimationFrame(scrollFrame.current); scrollFrame.current = requestAnimationFrame(() => { scrollFrame.current = undefined; persistScroll.current(); }); }}>
         <div className="writing-page">
-          <div className="writing-eyebrow">
-            {research?.title ?? '所属研究已缺失'}
-          </div>
           <input
             {...titleView}
             aria-label="结论标题"
@@ -174,15 +185,17 @@ export function WritingView({ draftId }: { draftId: string }) {
                 next.drafts[draftId].title = event.target.value;
               })
             }
-            placeholder="为研究结论命名"
+            placeholder="未命名成果" maxLength={10000}
           />
-          <div className="writing-question">
-            <BookOpen size={16} />
-            <div>
-              <span>研究问题</span>
-              <p>{research?.question || '尚未填写研究问题'}</p>
-            </div>
-          </div>
+          {pending.length > 0 && <details className="output-materials">
+            <summary><BookOpen size={14}/>画布上的其他材料 · {pending.length}</summary>
+            {pending.map(ref => <div key={ref.kind + ref.id}>
+              <button className="text-button" onClick={() => actions.openResource(ref, { scope, target: 'inspector' })}>
+                {ref.kind === 'card' ? data.cards[ref.id]?.title : data.documents[ref.id]?.title}
+              </button>
+              {ref.kind === 'card' && <button className="text-button" onClick={() => insertCard(ref.id)}>插入正文</button>}
+            </div>)}
+          </details>}
           {(error || validationError) && (
             <div className="writing-error" role="alert">
               {error || validationError}
@@ -239,11 +252,7 @@ export function WritingView({ draftId }: { draftId: string }) {
               </div>
             </section>
           )}
-          <div className="writing-body-heading">
-            <span>研究结论</span>
-            <span className="muted">{draft.body.length} 字符</span>
-          </div>
-          {activeCard && !!missingEvidence.length && <section className="supplement-citations" aria-label="补引用"><strong>「{activeCard.title}」还有依据未引用到文稿</strong><p className="muted">在正文放置光标后，插入这些依据的引用编号。</p>{missingEvidence.map(id => <blockquote key={id}>{data.evidence[id]?.quote || '区域或失效依据'}</blockquote>)}<button className="primary" onClick={() => { try { const start = editor.current?.selectionStart ?? draft.body.length; const end = editor.current?.selectionEnd ?? start; let cursor = start; actions.updateData(next => { cursor = insertEvidenceReferences(next, draftId, missingEvidence, start, end); }); setPreview(false); requestAnimationFrame(() => { editor.current?.focus(); editor.current?.setSelectionRange(cursor, cursor); }); } catch (error) { setError((error as Error).message); } }}>在光标处补引用</button></section>}
+          {activeCard && !!missingEvidence.length && <section className="supplement-citations" aria-label="补引用"><strong>「{activeCard.title}」还有依据未引用到正文</strong><p className="muted">在正文放置光标后，插入这些依据的引用编号。</p>{missingEvidence.map(id => <blockquote key={id}>{data.evidence[id]?.quote || '区域或失效依据'}</blockquote>)}<button className="primary" onClick={() => { try { const start = editor.current?.selectionStart ?? draft.body.length; const end = editor.current?.selectionEnd ?? start; let cursor = start; actions.updateData(next => { cursor = insertEvidenceReferences(next, draftId, missingEvidence, start, end); }); setPreview(false); requestAnimationFrame(() => { editor.current?.focus(); editor.current?.setSelectionRange(cursor, cursor); }); } catch (error) { setError((error as Error).message); } }}>在光标处补引用</button></section>}
           {preview && <section className="writing-preview" aria-label="文稿预览"><MarkdownContent text={draft.body || '尚未撰写结论。'} onCitation={showCitation} /></section>}
           <textarea
             {...bodyView}
@@ -257,9 +266,10 @@ export function WritingView({ draftId }: { draftId: string }) {
                 next.drafts[draftId].updatedAt = new Date().toISOString();
               })
             }
-            placeholder="写下研究结论、适用条件与仍待验证的问题。使用「插入卡片引用」保留支持观点的证据。"
+            autoFocus={!draft.title && !draft.body && !preview}
+            placeholder="从一个想法开始，空一行另起一段…"
           />
-          <section className="writing-sources" aria-label="结论引用来源">
+          {!!sources.length && <section className="writing-sources" aria-label="结论引用来源">
             <div className="section-heading">
               <h3>引用与原文证据</h3>
               <span className="badge">{sources.length} 条</span>
@@ -267,11 +277,6 @@ export function WritingView({ draftId }: { draftId: string }) {
             <p className="muted">
               正文中的 [n] 对应以下来源。点击可在右侧核查原文。
             </p>
-            {!sources.length && (
-              <p className="writing-no-source">
-                尚无来源。插入卡片引用，为结论保留可核查的证据。
-              </p>
-            )}
             {sources.map((id, index) => {
               const evidence = data.evidence[id],
                 document = evidence && data.documents[evidence.documentId];
@@ -330,7 +335,7 @@ export function WritingView({ draftId }: { draftId: string }) {
                 </article>
               );
             })}
-          </section>
+          </section>}
           {!!conversationSources.length && <section className="writing-sources" aria-label="结论相关对话来源">
             <div className="section-heading"><h3>相关对话来源</h3><span className="badge">{conversationSources.length} 条</span></div>
             <p className="muted">以下为插入卡片时的来源快照，后续编辑卡片不会改写这些记录。</p>
@@ -343,9 +348,6 @@ export function WritingView({ draftId }: { draftId: string }) {
               <p className="muted">卡片 ID：{cardIds.join('、')}</p>
             </article>)}
           </section>}
-          <p className="writing-export-note muted">
-            Markdown 导出包含文献信息、PDF 页码、摘录、区域说明与已用卡片的对话快照，不附带原始 PDF 或区域图片。
-          </p>
         </div>
       </div>
     </div>

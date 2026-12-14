@@ -1,3 +1,5 @@
+import { validateConversationOrigins } from '../domain/chat-branch';
+import { validateOutputs } from '../domain/output';
 import { validateReaderContext } from '../domain/reader-context';
 import { hasFullText } from '../domain/knowledge';
 import { ensurePaneLayout, validatePaneLayout, syncPaneSession } from '../services/panes';
@@ -5,9 +7,9 @@ import { boardSnapshot, parseBoardPlan, validateBoardContext, validateBoardHisto
 import { validateDrawingRef } from '../domain/drawing';
 import { validateDrawingQuestion } from '../domain/drawing-question';
 import { validateResearchData, validateResearchMaterials } from '../domain/research';
-import { validateResearchLiteratureSearch } from '../domain/research-agent';
+import { validateResearchLiteratureSearch, validateSourceIds } from '../domain/research-agent';
 import { validateChatImages } from '../domain/chat-images';
-import type { ResearchViewId, Session, WorkspaceData } from '../domain/types';
+import { isResearchViewId, type Session, type WorkspaceData } from '../domain/types';
 
 const record = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value);
@@ -78,6 +80,7 @@ export function migrateWorkspace(value: unknown): WorkspaceData {
   }
   for (const item of [...Object.values(data.cards), ...Object.values(data.drafts)])
     if (typeof item.body !== 'string' || !strings(item.evidenceIds)) throw new Error('正文或引用损坏，未覆盖现有数据。');
+  validateOutputs(data);
   for (const evidence of Object.values(data.evidence))
     if (typeof evidence.documentId !== 'string' || typeof evidence.quote !== 'string' || !Number.isInteger(evidence.pageIndex) || evidence.pageIndex < 0 || evidence.contextOnly !== undefined && typeof evidence.contextOnly !== 'boolean' || evidence.annotationHidden !== undefined && typeof evidence.annotationHidden !== 'boolean') throw new Error('证据数据损坏，未覆盖现有数据。');
   for (const session of Object.values(data.sessions))
@@ -128,6 +131,7 @@ export function migrateWorkspace(value: unknown): WorkspaceData {
       if (typeof conversation.deletedAt !== 'string' || !Number.isFinite(Date.parse(conversation.deletedAt))) throw new Error('会话删除记录损坏，未覆盖现有资料。');
       conversation.archived = true;
     }
+    if (conversation.sourceDocumentIds !== undefined) validateSourceIds(conversation.sourceDocumentIds);
     if (conversation.chatImages !== undefined) validateChatImages(conversation.chatImages);
     if (conversation.drawingQuestion !== undefined) validateDrawingQuestion(conversation.drawingQuestion);
     if (conversation.researchFocus !== undefined && !validAgentFocus(conversation.researchFocus)
@@ -156,8 +160,10 @@ export function migrateWorkspace(value: unknown): WorkspaceData {
         || source.draftId !== undefined && typeof source.draftId !== 'string') throw new Error('原文旁问答来源损坏，未覆盖现有数据。');
     }
   }
+  validateConversationOrigins(data);
   for (const request of Object.values(data.requests)) {
     const run = request.researchRun;
+    if (run?.sourceDocumentIds !== undefined) validateSourceIds(run.sourceDocumentIds);
     if (run?.chatImages !== undefined) validateChatImages(run.chatImages);
     if (run?.literatureSearches !== undefined) {
       if (!Array.isArray(run.literatureSearches) || run.literatureSearches.length > 3) throw new Error('文献检索记录无效。');
@@ -270,11 +276,10 @@ export function migrateWorkspace(value: unknown): WorkspaceData {
       session.panel.mode = mode === 'ai' ? 'ai' : mode === 'references' ? 'cards' : 'excerpts';
     }
   }
-  const views: ResearchViewId[] = ['home', 'sources', 'excerpts', 'cards', 'boards', 'drafts'];
   for (const session of Object.values(data.sessions)) {
     const preview = session.sourcePreview;
     if (preview !== undefined && (!record(preview) || !record(preview.candidate) || !webLink(preview.candidate.url) || typeof preview.candidate.title !== 'string' || !['paper', 'web'].includes(preview.candidate.kind))) throw new Error('文献预览记录损坏。');
-    if (session.active.kind === 'researchView' && !views.includes(session.active.id) || session.researchView !== undefined && !views.includes(session.researchView) || !['excerpts', 'cards', 'ai'].includes(session.panel.mode)) throw new Error('工作区页面或面板模式损坏。');
+    if (session.active.kind === 'researchView' && !isResearchViewId(session.active.id) || session.researchView !== undefined && !isResearchViewId(session.researchView) || !['excerpts', 'cards', 'ai'].includes(session.panel.mode)) throw new Error('工作区页面或面板模式损坏。');
   }
   for (const evidence of Object.values(data.evidence)) {
     if (evidence.researchId !== undefined && !data.researches[evidence.researchId] || evidence.note !== undefined && typeof evidence.note !== 'string' || evidence.dismissed !== undefined && typeof evidence.dismissed !== 'boolean') throw new Error('摘录信息损坏。');

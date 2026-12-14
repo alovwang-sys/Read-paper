@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSeed } from '../../src/data/seed';
 import { migrateWorkspace } from '../../src/data/migrations';
 import { loadWorkspace } from '../../src/data/storage';
+import { ensureOutputMate } from '../../src/services/output';
 import { workspace, registerReaderFlush } from '../../src/services/workspace';
 import { findPaneTab, getReaderPosition, paneGroups, syncPaneSession, validatePaneLayout } from '../../src/services/panes';
 import type { WorkspaceLayout } from '../../src/domain/types';
@@ -21,6 +22,34 @@ const layout = () => workspace.getSession().layout!;
 const groups = () => paneGroups(layout().root);
 
 describe('窗格与独立阅读视图', () => {
+  it('正文和画布复用一个标签，切换研究、回到主页和刷新均保留视口与正文', () => {
+    const scope = { kind: 'research' as const, researchId: 'research-a' };
+    const draft = { kind: 'draft' as const, id: workspace.createWritingResource(scope.researchId, 'draft') };
+    workspace.openResource(draft, { scope, target: 'main' });
+    workspace.updateData(data => { data.drafts[draft.id].body = '保留未完成的结论'; });
+    const viewId = groups()[0].activeTabId!;
+    const previewKey = 'draft:' + draft.id + ':preview';
+    workspace.setViewState({ [previewKey]: true }, viewId);
+    const board = ensureOutputMate(draft);
+    workspace.openResource(board, { scope, target: 'main', viewId });
+    expect(groups()[0].activeTabId).toBe(viewId);
+    expect(groups()[0].tabs).toHaveLength(2);
+    const viewport = { x: 35, y: 25, scale: 1.25 };
+    workspace.setBoardViewport(board.id, viewport, viewId);
+    workspace.openResearchView('research-b', 'outputs');
+    expect(findPaneTab(layout(), viewId)).toBeUndefined();
+    workspace.switchResearch(scope.researchId);
+    expect(workspace.getSession().active).toEqual(board);
+    workspace.openResearchView(scope.researchId, 'home');
+    workspace.openResource(draft, { scope, target: 'main' });
+    expect(groups()[0].activeTabId).toBe(viewId);
+    expect(findPaneTab(layout(), viewId)?.tab.viewState?.[previewKey]).toBe(false);
+    const data = migrateWorkspace(workspace.getState().data);
+    expect(data.drafts[draft.id].body).toBe('保留未完成的结论');
+    expect(findPaneTab(data.sessions[scope.researchId].layout!, viewId)?.tab.boardViewport).toEqual(viewport);
+    expect(data.sessions[scope.researchId].recentItems).not.toContainEqual(board);
+  });
+
   it('唯一标签直接拖到自身边缘时复制同篇视图，原位置保留', () => {
     const first = groups()[0], original = first.tabs[0];
     expect(first.tabs).toHaveLength(1);

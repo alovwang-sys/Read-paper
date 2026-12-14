@@ -43,7 +43,7 @@ export function PaneTabs({ group, number, title, pinnedIds, menuOpen, zoomed, ca
         const label = title(tab.ref), active = tab.id === group.activeTabId || !group.activeTabId && index === 0;
         const duplicate = group.tabs.filter(item => item.ref.kind === tab.ref.kind && item.ref.id === tab.ref.id).length > 1;
         const location = duplicate ? tab.ref.kind === 'document' ? `PDF 第 ${(tab.reading?.pageIndex ?? 0) + 1} 页` : `视图 ${index + 1}` : '';
-        const Icon = tab.ref.kind === 'document' ? BookOpen : tab.ref.kind === 'card' ? Layers : tab.ref.kind === 'board' || tab.ref.kind === 'research' ? Network : tab.ref.kind === 'researchView' ? tab.ref.id === 'home' ? Home : FolderOpen : tab.ref.kind === 'collection' ? FolderOpen : FileText;
+        const Icon = tab.ref.kind === 'document' ? BookOpen : tab.ref.kind === 'card' ? Layers : tab.ref.kind === 'research' ? Network : tab.ref.kind === 'researchView' ? tab.ref.id === 'home' ? Home : FolderOpen : tab.ref.kind === 'collection' ? FolderOpen : FileText;
         return <div key={tab.id} data-pane-tab={tab.id} className={`pane-tab ${active ? 'is-active' : ''} ${dropIndex === index ? 'has-drop-before' : ''}`}>
           <button ref={node => { if (node) buttons.current.set(tab.id, node); else buttons.current.delete(tab.id); }} className="pane-tab-select" role="tab" data-tab-id={tab.id} aria-label={`${label}${location ? ` · ${location}` : ''}`} aria-selected={active} tabIndex={active ? 0 : -1} title={`${label}${location ? ` · ${location}` : ''}`} draggable
             onClick={() => onActivate(tab.id)} onKeyDown={event => keyboard(event, index)} onContextMenu={event => { event.preventDefault(); event.stopPropagation(); onMenu(tab.id); }}

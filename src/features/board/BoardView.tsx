@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useId, useLayoutEffect, useRef, useState } f
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import {
   ArrowUpRight,
+  Ellipsis,
   FileText,
   ChevronDown,
   ChevronRight,
@@ -45,6 +46,10 @@ import { BoardQuestionDialog } from './BoardQuestionDialog';
 import { BoardResearchActions } from './BoardResearchActions';
 import { DiscussionBadge } from './DiscussionBadge';
 import { BoardRenameDialog } from './BoardRenameDialog';
+import { draftForBoard } from '../../domain/output';
+import { appendParagraph } from '../../services/output';
+import { OutputSwitch } from '../research/OutputSwitch';
+import { OutputParagraphs } from './OutputParagraphs';
 import './board.css';
 
 const BoardDrawing = lazy(() => import('./BoardDrawing'));
@@ -68,6 +73,10 @@ export function BoardView({ boardId }: { boardId: string }) {
   const { data, actions, session, pane, view } = useWorkspace();
   const domId = useId();
   const board = data.boards[boardId];
+  const draft = draftForBoard(data, boardId);
+  const title = resourceTitle(data, { kind: 'board', id: boardId });
+  const paragraphs = draft?.canvas?.blocks ?? [];
+  const [toolsOpen, setToolsOpen] = useState(false);
   const tree = board?.layout === 'tree';
   const canvasDefaults = useRef<Record<string, 'draw' | 'organize'>>({});
   const canvasDefault = canvasDefaults.current[boardId] ??= session.boardModes?.[boardId] ?? (board?.drawing ? 'draw' : 'organize');
@@ -138,8 +147,8 @@ export function BoardView({ boardId }: { boardId: string }) {
   const nodeSizes = useBoardNodeSizes(visiblePlacements, nodeRefs);
   const visibleIds = new Set(visiblePlacements.map(item => item.id));
   const hiddenRelations = edges.filter(item => !visibleIds.has(item.fromPlacementId) || !visibleIds.has(item.toPlacementId));
-  const width = Math.max(tree ? 900 : 1700, ...visiblePlacements.map((item) => item.x + 450));
-  const height = Math.max(tree ? 700 : 1350, ...visiblePlacements.map((item) => item.y + 430));
+  const width = Math.max(tree ? 900 : 1700, ...paragraphs.map(b => b.x + 370), ...visiblePlacements.map((item) => item.x + 450));
+  const height = Math.max(tree ? 700 : 1350, ...paragraphs.map(b => b.y + 260), ...visiblePlacements.map((item) => item.y + 430));
   const matches = placements.filter((item) =>
     `${resourceTitle(data, item.resourceRef)} ${item.resourceRef.kind === 'card' ? (data.cards[item.resourceRef.id]?.body ?? '') : ''} ${item.group}`
       .toLowerCase()
@@ -500,6 +509,13 @@ export function BoardView({ boardId }: { boardId: string }) {
       setSourcePicker(undefined);
     });
   }
+  function focusParagraph(id: string) {
+    requestAnimationFrame(() => {
+      const item = Array.from(viewport.current?.querySelectorAll<HTMLElement>('[data-output-block]') ?? []).find(el => el.dataset.outputBlock === id);
+      item?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      item?.querySelector('textarea')?.focus({ preventScroll: true });
+    });
+  }
   function source(item: BoardPlacement) {
     const evidenceIds = item.resourceRef.kind === 'card' ? data.cards[item.resourceRef.id]?.evidenceIds ?? [] : [];
     if (evidenceIds.length > 1) setSourcePicker(item);
@@ -509,8 +525,21 @@ export function BoardView({ boardId }: { boardId: string }) {
 
   return (
     <div className={`board-view ${tree ? `is-tree ${summary ? 'show-summary' : 'show-titles'}` : ''}`}>
-      <div className="toolbar board-toolbar">
-        <button type="button" className="button board-title-button" aria-label={`重命名白板：${board.title}`} title={board.title} onClick={() => setRenaming(true)}><span>{board.title}</span><Pencil size={14}/></button>
+      <div className="output-toolbar">
+        <button type="button" className="board-title-button" aria-label={`重命名成果：${title}`} title={title} onClick={() => setRenaming(true)}>
+          <span>{title}</span><Pencil size={14}/>
+        </button>
+        {drawingMode ? <button className="text-button" onClick={() => setCanvasMode('organize')}>返回画布</button> : <>
+          {placements.length > 0 && paragraphs.length > 0 && <button className="text-button" onClick={() => focusParagraph(paragraphs[0].id)}>定位段落</button>}
+          <button className="text-button" aria-label="添加正文段落" onClick={() => structureAction(() => focusParagraph(appendParagraph(boardId)))}><Plus size={15}/>段落</button>
+        </>}
+        <OutputSwitch current={{ kind: 'board', id: boardId }}/>
+        <button className="icon-button output-board-tools" aria-label="更多画布工具" title="资料、绘图与布局" aria-expanded={toolsOpen}
+          onClick={() => { setToolsOpen(!toolsOpen); if (toolsOpen) { setMode('select'); setConnectingFrom(undefined); setQuery(''); } }}>
+          <Ellipsis size={18}/>
+        </button>
+      </div>
+      {toolsOpen && <div className="toolbar board-toolbar">
         <button className="button" aria-pressed={drawingMode} onClick={() => {
           const nextMode = drawingMode ? 'organize' : 'draw';
           setCanvasMode(nextMode);
@@ -621,9 +650,9 @@ export function BoardView({ boardId }: { boardId: string }) {
         >
           <ZoomIn size={16} />
         </button></>}
-      </div>
+      </div>}
       {renaming && <BoardRenameDialog key={boardId} boardId={boardId} onClose={() => setRenaming(false)}/>}
-      {!drawingMode && <div className="board-structure-toolbar" aria-label="白板结构与展示">
+      {toolsOpen && !drawingMode && <div className="board-structure-toolbar" aria-label="白板结构与展示">
         <button className="button" aria-label={tree ? '切换为自由布局' : '预览层级整理'} onClick={() => tree ? structureAction(() => setBoardLayout(boardId, 'free')) : setLayoutPreview(boardRevision)}><GitBranch size={14} />{tree ? '层级整理 · 切换自由布局' : '层级整理'}</button>
         {tree && <>
           <button className="button" aria-expanded={outlineOpen} onClick={() => setOutlineOpen(!outlineOpen)}><ListTree size={14} />大纲与节点</button>
@@ -786,7 +815,7 @@ export function BoardView({ boardId }: { boardId: string }) {
         onPointerDown={(event) => {
           if (
             event.button !== 0 ||
-            (event.target as HTMLElement).closest('.board-node,.board-edge')
+            (event.target as HTMLElement).closest('.board-node,.board-edge,.output-paragraph')
           )
             return;
           if (mode === 'pan') {
@@ -1040,11 +1069,11 @@ export function BoardView({ boardId }: { boardId: string }) {
               left: Math.min(...activePlacements.map(item => item.x)),
               top: Math.max(8, Math.min(...activePlacements.map(item => item.y)) - 45),
             }}><BoardResearchActions boardId={boardId} placementIds={activePlacements.map(item => item.id)} /></div>}
-            {!placements.length && (
-              <div className="board-empty">
-                <StickyNote size={30} strokeWidth={1.2} />
-                <h2>让证据形成论证</h2>
-                <p>添加卡片与论文，比较观点、标记条件，建立它们之间的关系。</p>
+            {draft && !!paragraphs.length && <OutputParagraphs draft={draft} scale={scale} onSource={openSource}/>}
+            {!placements.length && !paragraphs.length && (
+              <div className="board-empty output-canvas-empty">
+                <h2>从一个想法开始</h2>
+                <p>点上方「＋ 段落」直接写，或从资料中挑选依据。</p>
                 <button
                   className="button primary"
                   onClick={() => setPickerOpen(true)}
@@ -1125,12 +1154,12 @@ export function BoardView({ boardId }: { boardId: string }) {
           )}
         </div>
       )}
-      <div className="board-bottom-hint">
+      {toolsOpen && <div className="board-bottom-hint">
         <span>
           {placements.length} 项资料{!drawingMode && ` · ${edges.length} 个关系`}
         </span>
         <span>{drawingMode ? '箭头可连接资料与图形 · 框选内容问 Agent' : tree ? '层级模式不拖动改归属 · 在大纲调整顺序与分支 · 点编辑看全文' : '拖动移动 · Shift / Ctrl / ⌘ 多选 · 方向键 1px · Shift + 方向键 10px'}</span>
-      </div>
+      </div>}
       <BoardQuestionDialog boardId={boardId} open={questionOpen} onClose={() => setQuestionOpen(false)} position={questionPosition} onCreated={id => {
         setSelected([id]);
         requestAnimationFrame(() => {

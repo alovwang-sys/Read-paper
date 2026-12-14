@@ -26,7 +26,14 @@ export async function choosePdf(page: Page, file: Parameters<ReturnType<Page['ge
 }
 
 export async function switchResearch(page: Page, researchId: string) {
-  await openResearchNavigation(page);
+  const sidebar = await openResearchNavigation(page);
+  const project = sidebar.locator(`.codex-dir-node[data-research-id="${researchId}"]`);
+  if (await project.count()) {
+    if (!await project.locator('.codex-dir-header.is-active').count())
+      await project.locator('.codex-dir-header > .codex-dir-chevron').click();
+    await expect(project.locator('.codex-dir-header')).toHaveClass(/is-active/);
+    return;
+  }
   const trigger = page.getByRole('button', { name: '切换研究', exact: true, includeHidden: true });
   await trigger.click();
   const dialog = page.getByRole('dialog', { name: '切换研究', exact: true });
