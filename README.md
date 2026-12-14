@@ -22,7 +22,7 @@ Papertrail 是面向个人研究者的本地论文研究工作台。围绕一个
 
 ## 下载安装
 
-从 [GitHub Releases](https://github.com/alovwang-sys/Read-paper/releases) 选择已公开的技术预览，在 **Assets** 下载对应安装包。当前源码版本为 **0.1.20**，包含研究项目目录、对话分支、正文与画布联动。已在 macOS Apple 芯片上生成并验证本地 DMG 与 ZIP，详见[打包与交互验证](docs/verification/research-knowledge/README.md)。公开版本及可下载平台以 GitHub Releases 实际附件为准。
+从 [GitHub Releases](https://github.com/alovwang-sys/Read-paper/releases) 选择已公开的技术预览，在 **Assets** 下载对应安装包。当前源码版本为 **0.1.21**，修复快速拖选 PDF 原文时操作菜单消失的问题，包含研究项目目录、对话分支和正文与画布联动。详见[版本说明与验收范围](docs/releases/v0.1.21.md)。公开版本及可下载平台以 GitHub Releases 实际附件为准。
 
 | 你的设备 | 选择的文件 | 安装方式 |
 | --- | --- | --- |

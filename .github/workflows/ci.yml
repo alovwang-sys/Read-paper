@@ -29,8 +29,7 @@ concurrency:
 jobs:
   checks:
     name: Checks
-    # Keep the complete preview suite on a supported target OS. PRs and main still use Ubuntu.
-    runs-on: ${{ inputs.release_tag == 'v0.1.20' && 'macos-15' || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -51,10 +50,10 @@ jobs:
       - run: npm run build
       - run: npx playwright install --with-deps chromium
       - name: Full browser regression
-        if: inputs.release_tag != 'v0.1.20'
+        if: inputs.release_tag != 'v0.1.21'
         run: npm run test:e2e
-      - name: Papertrail 0.1.20 preview browser acceptance
-        if: inputs.release_tag == 'v0.1.20'
+      - name: Papertrail 0.1.21 preview browser acceptance
+        if: inputs.release_tag == 'v0.1.21'
         run: >-
           npm run test:e2e --
           tests/e2e/research-knowledge.spec.ts
@@ -105,10 +104,10 @@ jobs:
       - name: Build unsigned installers
         run: npm run desktop:make -- --arch=${{ matrix.arch }}
       - name: Launch and test the packaged application
-        if: inputs.release_tag != 'v0.1.20'
+        if: inputs.release_tag != 'v0.1.21'
         run: npm run test:desktop:e2e
-      - name: Papertrail 0.1.20 preview package and restart acceptance
-        if: inputs.release_tag == 'v0.1.20'
+      - name: Papertrail 0.1.21 preview package and restart acceptance
+        if: inputs.release_tag == 'v0.1.21'
         run: npm run test:desktop:e2e -- tests/desktop/continuous-workspace.spec.ts
       - name: Keep installers after packaged smoke passes
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0

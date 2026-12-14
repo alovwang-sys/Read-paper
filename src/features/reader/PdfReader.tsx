@@ -644,7 +644,15 @@ export function PdfReader({
     } finally { if (version === selectionVersion.current) setSelectionBusy(false); }
   }
   useEffect(() => {
-    const move = (event: globalThis.PointerEvent) => { if (dragStart.current) { dragStart.current.client = { x: event.clientX, y: event.clientY }; dragCallbacks.current.update(); } };
+    const move = (event: globalThis.PointerEvent) => {
+      const drag = dragStart.current;
+      if (!drag) return;
+      drag.client = { x: event.clientX, y: event.clientY };
+      // Chromium handles mousemove after pointermove. Setting a text range here
+      // can start native drag-and-drop and cancel a fast selection on Windows.
+      // The existing animation frame and pointerup both apply the latest point.
+      if (drag.kind === 'region') dragCallbacks.current.update();
+    };
     const finish = (event: globalThis.PointerEvent) => { if (dragStart.current) { dragStart.current.client = { x: event.clientX, y: event.clientY }; dragCallbacks.current.finish(); } };
     const cancel = () => { if (dragStart.current) clearSelection(); };
     window.addEventListener('pointermove', move); window.addEventListener('pointerup', finish); window.addEventListener('pointercancel', cancel); window.addEventListener('blur', cancel);
