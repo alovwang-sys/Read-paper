@@ -21,5 +21,5 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: npx playwright install --with-deps chromium --only-shell
-      - run: npx playwright test tests/e2e/pdf-probe.spec.ts --reporter=list
+      - run: npx playwright install chromium --only-shell
+      - run: npx playwright test tests/e2e/pdf-probe.spec.ts tests/e2e/cross-page-selection.spec.ts tests/e2e/reader-brief-failure.spec.ts --reporter=list
