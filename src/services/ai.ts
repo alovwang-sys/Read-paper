@@ -1,4 +1,4 @@
-import type { AgentEvent, AgentInteraction, AgentReply, AIHistoryTurn, AIRequest, BoardPlan, CardDraft, CardProvenance, ContextSnapshot, ResearchMaterial, NativeRunState, NativeTurnItem, NativeUserInput, WorkspaceData } from '../domain/types';
+import type { AgentEvent, AgentInteraction, AgentReply, AIHistoryTurn, AIRequest, BoardPlan, CardDraft, CardProvenance, ContextSnapshot, LocalConfigScanSource, LocalConfigSourceId, ResearchMaterial, NativeRunState, NativeTurnItem, NativeUserInput, WorkspaceData } from '../domain/types';
 import { contentHash, getAsset } from '../data/storage';
 import { hasFullText } from '../domain/knowledge';
 import { mapCitationNumbers, remapCitationNumbers } from '../domain/citations';
@@ -46,6 +46,36 @@ export async function saveAIConfig(payload: {
     throw new Error(typeof data?.error === 'string' ? data.error : '保存 AI 配置失败，请检查输入后重试。');
   }
   return data as AIConfig;
+}
+
+export async function scanLocalConfigImports(sources?: LocalConfigSourceId[]): Promise<LocalConfigScanSource[]> {
+  const response = await fetch('/api/ai/config/import/scan', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(sources?.length ? { sources } : {}),
+  });
+  const data = await response.json().catch(() => null);
+  if (!response.ok || !Array.isArray(data?.sources)) {
+    throw new Error(typeof data?.error === 'string' ? data.error : '扫描本机工具配置失败，请确认本地服务已运行。');
+  }
+  return data.sources as LocalConfigScanSource[];
+}
+
+export async function applyLocalConfigImport(payload: {
+  importId: string;
+  model?: string;
+  images?: boolean;
+}): Promise<{ ok: true; config: AIConfig; importedFrom: { source: LocalConfigSourceId; name: string } }> {
+  const response = await fetch('/api/ai/config/import/apply', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await response.json().catch(() => null);
+  if (!response.ok || !data?.config) {
+    throw new Error(typeof data?.error === 'string' ? data.error : '导入本机配置失败，请重新扫描后重试。');
+  }
+  return data as { ok: true; config: AIConfig; importedFrom: { source: LocalConfigSourceId; name: string } };
 }
 export function historyForConversation(data: WorkspaceData, conversationId: string, excludeId?: string): AIHistoryTurn[] {
   const conversation = data.conversations[conversationId];

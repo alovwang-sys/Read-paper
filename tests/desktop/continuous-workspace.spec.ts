@@ -19,7 +19,20 @@ const executablePath = process.env.PAPERTRAIL_EXECUTABLE || (process.platform ==
 test('安装包包含完整的研究服务，排除密钥、工作区配置和测试文件', () => {
   const asar = resolve(dirname(executablePath), process.platform === 'darwin' ? '../Resources/app.asar' : 'resources/app.asar');
   const entries = listPackage(asar, { isPack: false }).map(entry => entry.replaceAll('\\', '/'));
-  expect(entries).toEqual(expect.arrayContaining(['/server/research-mcp.mjs', '/server/opencode-runtime.mjs', '/dist/index.html']));
+  expect(entries).toEqual(expect.arrayContaining([
+    '/THIRD-PARTY-NOTICES.md',
+    '/server/agent-auth.mjs',
+    '/server/agent-profiles.mjs',
+    '/server/local-config-import.mjs',
+    '/server/cli-discovery.mjs',
+    '/server/codex-auth-link.mjs',
+    '/server/codex-auth-invalidation.mjs',
+    '/server/claude-auth.mjs',
+    '/server/subscription-plan-label.mjs',
+    '/server/research-mcp.mjs',
+    '/server/opencode-runtime.mjs',
+    '/dist/index.html',
+  ]));
   expect(entries.filter(name => /(?:^|\/)(?:\.env[^/]*|\.git|tests|docs)(?:$|\/)|\.(?:p12|pfx)$|\.(?:test|spec)\.mjs$/.test(name))).toEqual([]);
 });
 

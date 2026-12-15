@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { createAIHandler, validateAISettings } from '../server/ai.mjs';
 
-export async function startDesktopAI({ env = {}, fetchImpl, timeoutMs } = {}) {
+export async function startDesktopAI({ env = {}, fetchImpl, timeoutMs, onPersistConfig } = {}) {
   validateAISettings(env);
   const token = randomBytes(32).toString('base64url');
   const sockets = new Set();
@@ -29,7 +29,7 @@ export async function startDesktopAI({ env = {}, fetchImpl, timeoutMs } = {}) {
     server.listen(0, '127.0.0.1');
     await listening;
     const port = server.address().port;
-    handler = createAIHandler({ env: { ...env, AI_PORT: String(port) }, fetchImpl, timeoutMs, localToken: token });
+    handler = createAIHandler({ env: { ...env, AI_PORT: String(port) }, fetchImpl, timeoutMs, localToken: token, onPersistConfig });
     server.on('request', handler);
     return { baseURL: `http://127.0.0.1:${port}`, token, stop };
   } catch (error) {

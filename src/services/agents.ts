@@ -1,4 +1,4 @@
-import type { AgentConnection, AgentEvent, AIConnectionId, CodexCapabilities, Conversation, ResearchDirectory, NativeSessionSummary, NativeSessionSnapshot, NativeTurnItem, NativeUserInput } from '../domain/types';
+import type { AgentAccountInfo, AgentConnection, AgentDetectedSystemAccount, AgentEvent, AIConnectionId, CodexCapabilities, Conversation, ExternalAgentProfile, ResearchDirectory, NativeSessionSummary, NativeSessionSnapshot, NativeTurnItem, NativeUserInput } from '../domain/types';
 import { mapCitationNumbers } from '../domain/citations';
 import { getActiveConversation, workspace, uid } from './workspace';
 import { autoApplyBoard, boardSkillResult } from './board-skill';
@@ -13,21 +13,235 @@ export function conversationConnection(conversation: Conversation): AIConnection
     || data.sessions[conversation.researchId]?.panel.aiMode === 'demo' ? 'demo' : 'model');
 }
 
+export type AgentLoginMode = 'local' | 'browser' | 'device-code';
+export type AgentLoginProgress = {
+  connectionId: 'codex' | 'claude';
+  type?: string;
+  verificationUrl?: string;
+  userCode?: string;
+};
+export type AgentLoginResult = {
+  ok: boolean;
+  connectionId: 'codex' | 'claude';
+  agent?: AgentConnection;
+  reason?: string;
+  verificationUrl?: string;
+  userCode?: string;
+};
+
+export const AGENTS_CHANGED_EVENT = 'papertrail:agents-changed';
+
+export function notifyAgentsChanged() {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(AGENTS_CHANGED_EVENT));
+  }
+}
+
+export function agentAccountSummary(account?: AgentAccountInfo | AgentDetectedSystemAccount): string {
+  if (!account) return '';
+  const parts: string[] = [];
+  if (account.identity) parts.push(account.identity);
+  if (account.plan) parts.push(account.plan);
+  else if (account.authKind === 'api-key') parts.push('API Key 认证');
+  return parts.join(' · ');
+}
+
+export function agentScopeLabel(account?: AgentAccountInfo): string | undefined {
+  if (!account) return undefined;
+  if (account.credentialScope === 'instance-isolated') return '应用独立登录';
+  if (account.credentialScope === 'external-profile') {
+    return account.profileLabel ? `目录 ${account.profileLabel}` : '多目录账号';
+  }
+  if (account.authKind === 'subscription') return '复用本机订阅';
+  if (account.authKind === 'api-key') return '本机 API Key';
+  return undefined;
+}
+
+export function agentLoginErrorMessage(reason?: string): string {
+  switch (reason) {
+    case 'login_cancelled':
+      return '已取消登录。';
+    case 'timeout':
+    case 'login_timeout':
+      return '登录超时（超过 5 分钟），请重试。';
+    case 'login_in_progress':
+      return '该助手已有进行中的登录流程，请等待完成或先取消。';
+    case 'codex_binary_missing':
+    case 'local_unavailable':
+      return '未找到可用的本机 CLI，请先安装后重新检测。';
+    case 'not_a_subscription':
+      return '检测到非 Claude 订阅认证，请完成 claude.ai 账号授权。';
+    case 'no_oauth':
+    case 'local_auth_unavailable':
+      return '未检测到有效的 OAuth 订阅凭据，请重新登录。';
+    default:
+      return '登录未完成，请重试或检查本机网络与浏览器授权。';
+  }
+}
+
+function sanitizeAgentConnection(agent: AgentConnection): AgentConnection {
+  if (!agent.installation) return agent;
+  try {
+    const url = new URL(agent.installation.url);
+    if (url.protocol === 'https:' && ['learn.chatgpt.com', 'developers.openai.com', 'code.claude.com', 'claude.com', 'opencode.ai'].includes(url.hostname) && !url.username && !url.password) {
+      return agent;
+    }
+  } catch { /* Invalid links are omitted; installation never runs automatically. */ }
+  const { installation: _untrusted, ...connection } = agent;
+  return connection;
+}
+
+function isTrustedAuthUrl(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  try {
+    const url = new URL(raw);
+    if (url.protocol === 'https:' && ['auth.openai.com', 'claude.ai', 'console.anthropic.com'].includes(url.hostname) && !url.username && !url.password) {
+      return url.href;
+    }
+  } catch {
+  }
+  return undefined;
+}
+
 export async function getAgents(): Promise<AgentConnection[]> {
   const response = await fetch('/api/ai/agents');
   if (!response.ok) throw new Error('无法连接本机助手服务，请启动 npm run ai 后重新检测。');
   const result = await response.json();
   if (!Array.isArray(result.agents)) throw new Error('助手服务返回了无效连接信息，请重启本地服务。');
-  return result.agents.map((agent: AgentConnection) => {
-    if (!agent.installation) return agent;
-    try {
-      const url = new URL(agent.installation.url);
-      if (url.protocol === 'https:' && ['learn.chatgpt.com', 'developers.openai.com', 'code.claude.com', 'claude.com', 'opencode.ai'].includes(url.hostname) && !url.username && !url.password)
-        return agent;
-    } catch { /* Invalid links are omitted; installation never runs automatically. */ }
-    const { installation: _untrusted, ...connection } = agent;
-    return connection;
+  return result.agents.map(sanitizeAgentConnection);
+}
+
+export async function refreshAgents(): Promise<AgentConnection[]> {
+  const response = await fetch('/api/ai/agents/refresh', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  if (!response.ok) throw new Error('无法刷新本机助手状态，请确认本地服务正在运行。');
+  const result = await response.json();
+  if (!Array.isArray(result.agents)) throw new Error('助手服务返回了无效连接信息，请重启本地服务。');
+  return result.agents.map(sanitizeAgentConnection);
+}
+
+export async function loginAgent(
+  connectionId: 'codex' | 'claude',
+  mode: AgentLoginMode = 'browser',
+  onProgress?: (event: AgentLoginProgress) => void,
+): Promise<AgentLoginResult> {
+  const response = await fetch('/api/ai/agents/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ connectionId, mode }),
   });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(typeof payload?.error === 'string' ? payload.error : '无法发起应用内登录，请检查本地服务。');
+  }
+  const contentType = response.headers.get('content-type') || '';
+  if (!contentType.includes('ndjson') || !response.body) {
+    const result = await response.json();
+    const sanitized = result.agent ? { ...result, agent: sanitizeAgentConnection(result.agent) } : result;
+    if (sanitized.ok) notifyAgentsChanged();
+    return sanitized;
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let finalResult: AgentLoginResult | undefined;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
+      let newline;
+      while ((newline = buffer.indexOf('\n')) >= 0) {
+        const line = buffer.slice(0, newline).trim();
+        buffer = buffer.slice(newline + 1);
+        if (!line) continue;
+        let event: Record<string, unknown>;
+        try { event = JSON.parse(line); } catch { continue; }
+        const verificationUrl = isTrustedAuthUrl(typeof event.verificationUrl === 'string' ? event.verificationUrl : undefined);
+        const userCode = typeof event.userCode === 'string' ? event.userCode : undefined;
+        if (event.type === 'progress') {
+          onProgress?.({
+            connectionId,
+            type: typeof event.type === 'string' ? event.type : undefined,
+            ...(verificationUrl ? { verificationUrl } : {}),
+            ...(userCode ? { userCode } : {}),
+          });
+        } else if (event.type === 'result') {
+          finalResult = {
+            ok: event.ok === true,
+            connectionId,
+            ...(event.agent ? { agent: sanitizeAgentConnection(event.agent as AgentConnection) } : {}),
+            ...(typeof event.reason === 'string' ? { reason: event.reason } : {}),
+            ...(verificationUrl ? { verificationUrl } : {}),
+            ...(userCode ? { userCode } : {}),
+          };
+        }
+      }
+      if (done) break;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  if (!finalResult) throw new Error('登录连接意外中断，请重新检测状态。');
+  if (finalResult.ok) notifyAgentsChanged();
+  return finalResult;
+}
+
+export async function cancelAgentLogin(connectionId: 'codex' | 'claude'): Promise<boolean> {
+  const response = await fetch('/api/ai/agents/login/cancel', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ connectionId }),
+  });
+  if (!response.ok) return false;
+  const result = await response.json().catch(() => ({ cancelled: false }));
+  return result?.cancelled === true;
+}
+
+export async function disconnectAgent(connectionId: 'codex' | 'claude'): Promise<AgentConnection> {
+  const response = await fetch('/api/ai/agents/disconnect', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ connectionId }),
+  });
+  const result = await response.json().catch(() => null);
+  if (!response.ok || !result?.agent) {
+    throw new Error(typeof result?.error === 'string' ? result.error : '断开连接失败，请重试。');
+  }
+  notifyAgentsChanged();
+  return sanitizeAgentConnection(result.agent as AgentConnection);
+}
+
+export async function scanAgentProfiles(connectionId: 'codex' | 'claude'): Promise<ExternalAgentProfile[]> {
+  const response = await fetch('/api/ai/agents/profiles/scan', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ connectionId }),
+  });
+  const result = await response.json().catch(() => null);
+  if (!response.ok || !Array.isArray(result?.profiles)) {
+    throw new Error(typeof result?.error === 'string' ? result.error : '扫描本机多目录账号失败，请重试。');
+  }
+  return result.profiles as ExternalAgentProfile[];
+}
+
+export async function attachAgentProfile(
+  connectionId: 'codex' | 'claude',
+  target: { receipt?: string; directory?: string },
+): Promise<AgentConnection> {
+  const response = await fetch('/api/ai/agents/profiles/attach', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      connectionId,
+      ...(target.receipt ? { receipt: target.receipt } : {}),
+      ...(target.directory ? { directory: target.directory } : {}),
+    }),
+  });
+  const result = await response.json().catch(() => null);
+  if (!response.ok || !result?.agent) {
+    throw new Error(typeof result?.error === 'string' ? result.error : '切换账号目录失败，请重新扫描后重试。');
+  }
+  notifyAgentsChanged();
+  return sanitizeAgentConnection(result.agent as AgentConnection);
 }
 
 export async function getCodexCapabilities(): Promise<CodexCapabilities> {

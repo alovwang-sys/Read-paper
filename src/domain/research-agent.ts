@@ -1,4 +1,4 @@
-import type { AIConnectionId, ChatImageAttachment, DrawingQuestion, LiteratureSearch, ResearchMaterial, ResourceRef } from './types';
+import type { AgentAccountInfo, AgentConnection, AgentDetectedSystemAccount, AIConnectionId, ChatImageAttachment, DrawingQuestion, LiteratureSearch, ResearchMaterial, ResourceRef } from './types';
 import { validateLiteratureCandidate } from './research';
 
 export type ResearchLiteratureSearch = Pick<LiteratureSearch, 'id' | 'query' | 'yearFrom' | 'yearTo' | 'createdAt' | 'status' | 'candidates' | 'error' | 'errorCode' | 'warnings' | 'partial'>;
@@ -47,7 +47,17 @@ export type ResearchAgentEvent =
   | { type: 'artifact'; artifact: ResearchAgentArtifact }
   | { type: 'done'; model?: string; nativeSessionId?: string; readPages: { documentId: string; pageIndex: number }[] }
   | { type: 'error'; error: string };
-export type ResearchAgentCapability = { id: AIConnectionId; research: boolean; images?: boolean; detail: string };
+export type ResearchAgentCapability = {
+  id: AIConnectionId;
+  research: boolean;
+  images?: boolean;
+  detail: string;
+  state?: AgentConnection['state'];
+  account?: AgentAccountInfo;
+  disconnected?: boolean;
+  detectedSystemAccount?: AgentDetectedSystemAccount;
+  canLogin?: boolean;
+};
 
 export const RESEARCH_SOURCE_LIMIT = 8;
 

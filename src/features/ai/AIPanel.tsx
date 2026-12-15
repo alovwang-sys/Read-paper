@@ -46,7 +46,24 @@ import {
   submitAI,
 } from '../../services/ai';
 import { getActiveConversation, useWorkspace } from '../../services/workspace';
-import { codexSupportsImages, connectionLabel, conversationConnection, getAgents, getResearchDirectory, loadOlderProjectConversation, refreshProjectConversation, selectAgent } from '../../services/agents';
+import {
+  AGENTS_CHANGED_EVENT,
+  agentAccountSummary,
+  agentLoginErrorMessage,
+  cancelAgentLogin,
+  codexSupportsImages,
+  connectionLabel,
+  conversationConnection,
+  getAgents,
+  getResearchDirectory,
+  loadOlderProjectConversation,
+  loginAgent,
+  refreshAgents,
+  refreshProjectConversation,
+  selectAgent,
+  type AgentLoginMode,
+  type AgentLoginProgress,
+} from '../../services/agents';
 import { CardDraftEditor } from '../cards/CardDraftEditor';
 import { MarkdownContent } from './MarkdownContent';
 import { ConversationHistory, initialHistoryState, type ConversationHistoryState } from './ConversationHistory';
@@ -99,6 +116,8 @@ export function AIPanel() {
   const [codexCatalog, setCodexCatalog] = useState<CodexCapabilities>();
   const [agentError, setAgentError] = useState('');
   const [loadingAgents, setLoadingAgents] = useState(true);
+  const [agentLoginBusy, setAgentLoginBusy] = useState<'codex' | 'claude' | null>(null);
+  const [agentLoginProgress, setAgentLoginProgress] = useState<AgentLoginProgress | null>(null);
   const [intent, setIntent] = useState<SelectionIntent>();
   const [selectedFragment, setSelectedFragment] = useState<{
     requestId: string;
@@ -212,16 +231,40 @@ export function AIPanel() {
       setLoadingConfig(false);
     }
   }
-  async function loadAgents() {
+  async function loadAgents(force = false) {
     setLoadingAgents(true);
     setAgentError('');
     try {
-      setAgents(await getAgents());
+      setAgents(force ? await refreshAgents() : await getAgents());
     } catch {
       setAgents([]);
       setAgentError('无法连接本机 Agent 服务。启动本地服务后重新检查，当前输入已保留。');
     } finally {
       setLoadingAgents(false);
+    }
+  }
+  async function startInlineAgentLogin(id: 'codex' | 'claude', mode: AgentLoginMode) {
+    setAgentError('');
+    setAgentLoginBusy(id);
+    setAgentLoginProgress(null);
+    try {
+      const result = await loginAgent(id, mode, (progress) => setAgentLoginProgress(progress));
+      if (result.agent) {
+        setAgents((prev) => prev.map((item) => (item.id === id ? result.agent! : item)));
+      } else {
+        await loadAgents(true);
+      }
+      if (result.ok) {
+        const summary = agentAccountSummary(result.agent?.account);
+        actions.notice(`已接入 ${connectionLabel(id)}${summary ? `（${summary}）` : ''}。`);
+      } else {
+        setAgentError(agentLoginErrorMessage(result.reason));
+      }
+    } catch (caught) {
+      setAgentError(caught instanceof Error ? caught.message : '登录失败，请重试。');
+    } finally {
+      setAgentLoginBusy(null);
+      setAgentLoginProgress(null);
     }
   }
   function switchAgent(id: AIConnectionId) {
@@ -235,7 +278,13 @@ export function AIPanel() {
   useEffect(() => {
     void loadConfig();
     void loadAgents();
-    return window.papertrailDesktop?.onAISettingsChanged(() => void loadConfig());
+    const onAgentsChanged = () => { void loadAgents(); };
+    window.addEventListener(AGENTS_CHANGED_EVENT, onAgentsChanged);
+    const unsubscribe = window.papertrailDesktop?.onAISettingsChanged(() => void loadConfig());
+    return () => {
+      window.removeEventListener(AGENTS_CHANGED_EVENT, onAgentsChanged);
+      unsubscribe?.();
+    };
   }, []);
   useEffect(() => {
     const resume = () => { void resumeNativeRuns(); };
@@ -512,8 +561,9 @@ export function AIPanel() {
             }
           }}
         />);
+  const accountSummary = agentAccountSummary(agent?.account);
   const connectionStatus = mode === 'demo' ? '演示模式 · 预设回答，无真实模型调用'
-    : native ? loadingAgents ? `正在检查 ${connectionLabel(connectionId)}…` : `${connectionLabel(connectionId)} · ${agent ? agentStateLabel[agent.state] : '未连接'}${agent?.version ? ` · ${agent.version}` : ''}`
+    : native ? loadingAgents ? `正在检查 ${connectionLabel(connectionId)}…` : `${connectionLabel(connectionId)} · ${agent ? agentStateLabel[agent.state] : '未连接'}${accountSummary ? ` · ${accountSummary}` : ''}${agent?.version ? ` · ${agent.version}` : ''}`
     : loadingConfig ? '正在检查模型配置…' : config?.configured ? `${config.model} · 真实模型` : '真实模型尚未连接';
   const composerLeading = <ComposerMaterials key={conversation.id} researchId={research.id} conversationId={conversation.id} disabled={!!generating} />;
   const composerTrailing = <><VoiceInput key={conversation.id} inputRef={input} />{generating ? (<>
@@ -533,7 +583,7 @@ export function AIPanel() {
         </div>
         <div className={`ai-model-bar ${mode === 'demo' ? 'is-demo' : native ? agent?.state === 'ready' ? 'is-ready' : 'is-unavailable' : config?.configured ? 'is-ready' : 'is-unavailable'}`} title={connectionStatus}>
           <span className="ai-connection-indicator" role="status"><span className="sr-only">{connectionStatus}</span></span>
-          <AgentPicker current={connectionId} agents={agents} loading={loadingAgents} error={agentError} model={config?.model} configured={!!config?.configured && !configError} onSelect={switchAgent} onRefresh={() => { void loadAgents(); void loadConfig(); }} />
+          <AgentPicker current={connectionId} agents={agents} loading={loadingAgents} error={agentError} model={config?.model} configured={!!config?.configured && !configError} onSelect={switchAgent} onRefresh={() => { void loadAgents(true); void loadConfig(); }} />
         </div>
         {native && conversation.nativeSessionRef && !conversation.boardResearch && <button className="icon-button ai-head-action" aria-label="刷新记录" title={conversation.nativeImported ? '刷新原生记录 · 包含原有对话上下文' : '刷新项目内原生会话'} disabled={refreshingNative || !!generating} onClick={() => void refreshNative()}><RefreshCw size={14} /></button>}
         <button
@@ -563,9 +613,36 @@ export function AIPanel() {
       {conversation.boardResearch && <BoardResearchHeading conversation={conversation} />}
       {!!backgroundTasks.length && <button className="ai-background-tasks" onClick={() => { rememberScroll(); updatePanel('history'); }}><span />{backgroundTasks.length} 个任务在其他对话运行 · 查看</button>}
       {native && !loadingAgents && (agentError || agent?.state !== 'ready') && <div className="ai-connection" role="status">
-        <div className="ai-connection-header"><strong>{agent ? `${connectionLabel(connectionId)} · ${agentStateLabel[agent.state]}` : '本机助手未连接'}</strong><button className="text-button" onClick={() => void loadAgents()}><RefreshCw size={13} />重新连接助手</button></div>
+        <div className="ai-connection-header">
+          <strong>{agent ? `${connectionLabel(connectionId)} · ${agentStateLabel[agent.state]}` : '本机助手未连接'}</strong>
+          <div className="ai-connection-actions">
+            {(connectionId === 'codex' || connectionId === 'claude') && agent?.state === 'needs-auth' && (
+              agentLoginBusy === connectionId ? (
+                <button className="text-button" onClick={() => void cancelAgentLogin(connectionId)}><X size={13} />取消登录</button>
+              ) : (
+                <>
+                  {agent.disconnected && agent.detectedSystemAccount && (
+                    <button className="text-button" disabled={agentLoginBusy !== null} onClick={() => void startInlineAgentLogin(connectionId, 'local')}>接入本机订阅</button>
+                  )}
+                  <button className="text-button" disabled={agentLoginBusy !== null} onClick={() => void startInlineAgentLogin(connectionId, 'browser')}>
+                    {agent.disconnected && agent.detectedSystemAccount ? '登录其他账号' : '一键登录'}
+                  </button>
+                </>
+              )
+            )}
+            <button className="text-button" disabled={agentLoginBusy !== null} onClick={() => void loadAgents(true)}><RefreshCw size={13} />重新连接助手</button>
+          </div>
+        </div>
+        {agentLoginBusy === connectionId && (
+          <p className="ai-connection-login-note">
+            正在等待浏览器授权完成…{agentLoginProgress?.verificationUrl && <> <a href={agentLoginProgress.verificationUrl} target="_blank" rel="noopener noreferrer">打开授权页</a></>}
+          </p>
+        )}
         <details><summary>连接说明 · 当前输入和对话已保留</summary>
         <p>{agentError || agent?.detail || '请检查该助手的安装和登录状态，然后重新连接。'}</p>
+        {agent?.state === 'needs-auth' && agent.disconnected && agent.detectedSystemAccount && (
+          <p>检测到本机订阅：{agentAccountSummary(agent.detectedSystemAccount)}。点击「接入本机订阅」即可直接复用，无需重新输入密码。</p>
+        )}
         {agent?.state === 'not-installed' && agent.installation && <div className="ai-installation">
           <p>这里需要 {connectionLabel(connectionId)} 的本机运行时连接组件；安装桌面应用与配置此连接是两件事。</p>
           <a className="button ai-install-link" href={agent.installation.url} target="_blank" rel="noopener noreferrer"><ExternalLink size={13} />{agent.installation.label || '打开官方安装说明'}</a>

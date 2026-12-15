@@ -926,6 +926,360 @@
   margin: 14px 0;
 }
 
+/* Native Agent Subscriptions Card inside Settings Modal */
+.native-agents-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.native-agent-row {
+  border: 1px solid #e4e7e2;
+  border-radius: 8px;
+  background: #fafbf9;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.native-agent-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.native-agent-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.native-agent-title strong {
+  font-size: 13px;
+  color: var(--ink-primary);
+}
+
+.native-agent-badge {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10px;
+  background: #f4efe4;
+  color: #846a3c;
+}
+
+.native-agent-badge.is-ready {
+  background: #e4f0e7;
+  color: #2f6f4f;
+}
+
+.native-agent-scope {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10px;
+  background: #edf2f0;
+  color: #4f6a60;
+}
+
+.native-agent-version {
+  font-size: 10px;
+  color: #8a9590;
+}
+
+.native-agent-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.native-agent-actions .button {
+  padding: 4px 10px;
+  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.native-agent-actions .text-button {
+  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.native-agent-account {
+  margin: 0;
+  font-size: 12px;
+  color: #365244;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.native-agent-detail {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.55;
+  color: #77847e;
+}
+
+.native-agent-login-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: #eef5f1;
+  color: #365948;
+  font-size: 11px;
+}
+
+.native-agent-device-code {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.native-agent-device-code code {
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: #ffffff;
+  border: 1px solid #cce0d5;
+  color: #254738;
+}
+
+.ai-settings-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ai-settings-head-actions .button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+/* Multi-directory account profiles sub-panel */
+.native-agent-profiles {
+  margin-top: 6px;
+  padding: 9px 10px;
+  border-radius: 7px;
+  background: #ffffff;
+  border: 1px solid #e0e6e1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.native-agent-profiles-head,
+.local-import-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.local-import-head > div:first-child {
+  flex: 1;
+  min-width: 180px;
+}
+
+.native-agent-profiles-head > span,
+.local-import-head strong {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.native-agent-profiles-head-actions,
+.local-import-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.native-agent-profiles-head-actions .text-button,
+.local-import-head-actions .text-button {
+  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.native-agent-profiles-list,
+.local-import-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.native-agent-profile-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 9px;
+  border-radius: 6px;
+  background: #f8faf8;
+  border: 1px solid #e7ece8;
+  flex-wrap: wrap;
+}
+
+.native-agent-profile-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.native-agent-profile-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+
+.native-agent-profile-identity {
+  font-size: 11px;
+  color: #365244;
+  overflow-wrap: anywhere;
+}
+
+.native-agent-profile-path {
+  font-size: 10.5px;
+  color: #77847e;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+  display: block;
+}
+
+.native-agent-profile-manual {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.native-agent-profile-manual input {
+  flex: 1;
+  min-width: 180px;
+  padding: 6px 8px;
+  font-size: 11.5px;
+  border: 1px solid #dfe4e5;
+  border-radius: 6px;
+  background: #ffffff;
+}
+
+.native-agent-profile-manual .button,
+.native-agent-profile-item .button {
+  padding: 4px 10px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+/* Local AI tool config importer panel */
+.local-import-panel {
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #f7faf8;
+  border: 1px solid #d9e4de;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.local-import-sources {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.local-import-source-chip {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  background: #eef1ef;
+  color: #6b7872;
+}
+
+.local-import-source-chip.has-items {
+  background: #e1f0e8;
+  color: #275e46;
+  font-weight: 500;
+}
+
+.local-import-item {
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: #ffffff;
+  border: 1px solid #e3e8e4;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.local-import-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.local-import-item-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+}
+
+.local-import-item-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.local-import-item-controls select,
+.local-import-item-controls input {
+  flex: 1;
+  min-width: 170px;
+  padding: 5px 8px;
+  font-size: 12px;
+  border: 1px solid #d8e0dc;
+  border-radius: 6px;
+  background: #ffffff;
+  color: var(--ink-primary);
+}
+
+.local-import-item-controls .button {
+  padding: 5px 12px;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
 .minimal-nav-item.is-draggable {
   cursor: grab;
 }

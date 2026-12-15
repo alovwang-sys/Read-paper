@@ -1,7 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, protocol, safeStorage, shell } from 'electron';
 import squirrelStartup from 'electron-squirrel-startup';
 import { fileURLToPath } from 'node:url';
-import { delimiter, dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { startDesktopAI, createQuitHandler } from './local-ai.mjs';
@@ -9,6 +9,7 @@ import { createSettingsStore } from './settings.mjs';
 import { APP_URL, SETTINGS_URL, createAppProtocol, canWriteClipboard } from './protocol.mjs';
 import { startSystemDictation } from './dictation.mjs';
 import { installFullscreenShortcut } from './window-shortcuts.mjs';
+import { augmentRuntimePath } from '../server/cli-discovery.mjs';
 
 const directory = dirname(fileURLToPath(import.meta.url));
 app.setName('Papertrail');
@@ -28,10 +29,9 @@ let settingsChange = Promise.resolve();
 
 function runtimeEnvironment() {
   const home = app.getPath('home');
-  // Finder does not load shell startup files; include common native CLI install locations privately.
-  const paths = [...(process.env.PATH || '').split(delimiter).filter(Boolean), ...(process.platform === 'darwin'
-    ? ['/opt/homebrew/bin', '/usr/local/bin', join(home, '.local/bin'), join(home, '.opencode/bin'), join(home, '.local/node/bin')] : [])];
-  return { ...process.env, ...store.environment(), HOME: process.env.HOME || home, PATH: [...new Set(paths)].join(delimiter), AI_AGENT_STATE_DIR: join(app.getPath('userData'), 'agents') };
+  // Finder and Windows Explorer do not load shell startup files; include common native CLI locations privately.
+  const nextPath = augmentRuntimePath(process.env, home, process.platform);
+  return { ...process.env, ...store.environment(), HOME: process.env.HOME || home, PATH: nextPath, AI_AGENT_STATE_DIR: join(app.getPath('userData'), 'agents') };
 }
 
 async function unconfirmedClose(detail) {
@@ -129,7 +129,17 @@ else {
   await mkdir(app.getPath('userData'), { recursive: true });
   store = createSettingsStore(app.getPath('userData'), safeStorage);
   try { await store.load(); } catch (error) { dialog.showErrorBox('模型设置需要重新配置', error.message); }
-  ai = await startDesktopAI({ env: runtimeEnvironment() });
+  const persistImportedAIConfig = (input) => {
+    if (shutdownStarted) return Promise.reject(new Error('应用正在退出，请重新打开后修改设置。'));
+    const change = settingsChange.then(async () => {
+      const summary = await store.save(input);
+      mainWindow?.webContents.send('papertrail:ai-settings-changed');
+      return summary;
+    });
+    settingsChange = change.then(() => undefined, () => undefined);
+    return change;
+  };
+  ai = await startDesktopAI({ env: runtimeEnvironment(), onPersistConfig: persistImportedAIConfig });
   protocol.handle('papertrail', createAppProtocol({ distDirectory: join(directory, '..', 'dist'), desktopDirectory: directory, getAI: () => ai }));
   ipcMain.handle('papertrail:start-dictation', event => startSystemDictation({ event, window: mainWindow, url: APP_URL, platform: process.platform, sendAction: action => Menu.sendActionToFirstResponder(action) }));
   ipcMain.handle('papertrail:get-fullscreen', event => {
@@ -163,7 +173,7 @@ else {
     if (shutdownStarted) throw new Error('应用正在退出，请重新打开后修改设置。');
     const change = settingsChange.then(async () => {
       const summary = await store.save(input);
-      const next = await startDesktopAI({ env: runtimeEnvironment() });
+      const next = await startDesktopAI({ env: runtimeEnvironment(), onPersistConfig: persistImportedAIConfig });
       const previous = ai;
       ai = next;
       await previous?.stop();

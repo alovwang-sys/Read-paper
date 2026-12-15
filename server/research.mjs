@@ -251,6 +251,7 @@ async function readBody(req, signal) {
 
 export function createResearchHandler({ env = process.env, runtimes, ports: allowedPorts, timeoutMs = 180000, searchLiterature, resolveSource, getAIConfig, fetchImpl = fetch } = {}) {
   const codex = runtimes?.codex || createCodexRuntime({ env });
+  const claude = runtimes?.claude;
   const opencode = runtimes?.opencode;
   const ports = new Set(allowedPorts || [Number(env.AI_PORT || 8787), Number(env.AI_APP_PORT || 5173), 5173, 5174, 4173]);
   const active = new Map();
@@ -296,14 +297,34 @@ export function createResearchHandler({ env = process.env, runtimes, ports: allo
           try { opencodeState = await Promise.race([opencode.probe({}), new Promise((_, reject) => { ocTimer = setTimeout(() => reject(new Error()), 15000); })]); }
           catch { opencodeState = { state: 'error' }; } finally { clearTimeout(ocTimer); }
         }
+        let claudeState;
+        if (claude) {
+          let clTimer;
+          try { claudeState = await Promise.race([claude.probe({}), new Promise((_, reject) => { clTimer = setTimeout(() => reject(new Error()), 10000); })]); }
+          catch { claudeState = undefined; } finally { clearTimeout(clTimer); }
+        }
         const piConfig = getAIConfig?.();
         const piReady = Boolean(piConfig?.key);
         const opencodeReady = opencodeState.state === 'ready';
+        const codexExtra = {
+          ...(state.state ? { state: state.state } : {}),
+          ...(state.account ? { account: state.account } : {}),
+          ...(state.disconnected ? { disconnected: true } : {}),
+          ...(state.detectedSystemAccount ? { detectedSystemAccount: state.detectedSystemAccount } : {}),
+          ...(state.canLogin ? { canLogin: true } : {}),
+        };
+        const claudeExtra = claudeState ? {
+          ...(claudeState.state ? { state: claudeState.state } : {}),
+          ...(claudeState.account ? { account: claudeState.account } : {}),
+          ...(claudeState.disconnected ? { disconnected: true } : {}),
+          ...(claudeState.detectedSystemAccount ? { detectedSystemAccount: claudeState.detectedSystemAccount } : {}),
+          ...(claudeState.canLogin ? { canLogin: true } : {}),
+        } : {};
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
         res.end(JSON.stringify({ connections: [
-          { id: 'codex', research: state.state === 'ready', images: state.state === 'ready' && state.images === true, detail: state.state === 'ready' ? '使用已登录的本机 Codex，已接资料目录、逐页阅读与引用草稿工具。每轮使用隔离新会话。' + (state.images ? '当前模型支持图片附件与绘图选区。' : '当前模型图片能力尚未确认；可明确选择仅文字与结构。') : 'Codex 尚未就绪；请在设置中安装、登录或重新检测本机连接。' },
-          { id: 'claude', research: false, images: false, detail: '原生文字会话仍可用；本版尚未接入应用研究工具。' },
-          { id: 'opencode', research: opencodeReady, images: false, detail: opencodeReady ? '使用本机 OpenCode，已通过隔离 MCP 接入资料目录、逐页阅读、文献检索与引用草稿工具，无需绑定本地目录。' : opencode ? (opencodeState.detail || 'OpenCode 尚未就绪；请检查本机 OpenCode 登录与模型选择。') : '原生文字会话仍可用；本版尚未接入应用研究工具。' },
+          { id: 'codex', research: state.state === 'ready', images: state.state === 'ready' && state.images === true, ...codexExtra, detail: state.state === 'ready' ? '使用已登录的本机 Codex，已接资料目录、逐页阅读与引用草稿工具。每轮使用隔离新会话。' + (state.images ? '当前模型支持图片附件与绘图选区。' : '当前模型图片能力尚未确认；可明确选择仅文字与结构。') : (state.detail || 'Codex 尚未就绪；请在设置中安装、登录或重新检测本机连接。') },
+          { id: 'claude', research: false, images: false, ...claudeExtra, detail: claudeState?.state === 'ready' ? '已接入本机 Claude Code（原生文字会话可用）；本版尚未接入应用研究工具。' : claudeState?.detail || '原生文字会话仍可用；本版尚未接入应用研究工具。' },
+          { id: 'opencode', research: opencodeReady, images: false, ...(opencodeState.state ? { state: opencodeState.state } : {}), detail: opencodeReady ? '使用本机 OpenCode，已通过隔离 MCP 接入资料目录、逐页阅读、文献检索与引用草稿工具，无需绑定本地目录。' : opencode ? (opencodeState.detail || 'OpenCode 尚未就绪；请检查本机 OpenCode 登录与模型选择。') : '原生文字会话仍可用；本版尚未接入应用研究工具。' },
           { id: 'model', research: piReady, images: piReady && Boolean(piConfig?.images), detail: piReady ? `内置 Pi 研究助手（${piConfig.model}），已接资料目录、逐页阅读、文献检索、来源解析与引用草稿工具，无需绑定本地目录。` : '尚未配置 API Key；请在左下角「设置 · AI」填入密钥即可启用内置 Pi 研究助手。' },
           { id: 'demo', research: false, images: false, detail: '固定演示保留；不能执行真实研究。' },
         ] }));

@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { projectDirectory, runNativeProcess, runtimeError } from './claude-runtime.mjs';
 import { readPaperHistoryMessage } from './codex-runtime.mjs';
 import { startResearchMcpServer } from './research-mcp.mjs';
+import { resolveCliBinary } from './cli-discovery.mjs';
 
 const AGENT = 'read-paper';
 const DENY_TOOLS = [{ action: '*', resource: '*', effect: 'deny' }];
@@ -42,9 +43,8 @@ function requireIsolatedConfig() {
 }
 
 export function createOpenCodeRuntime({ executable, spawnImpl = spawn, env = process.env, model = env.OPENCODE_MODEL, timeoutMs = 180_000, killAfterMs = 750 } = {}) {
-  const local = join(homedir(), '.opencode', 'bin', 'opencode');
-  executable ||= env.OPENCODE_BIN || (existsSync(local) ? local : 'opencode');
-  const invoke = (args, options = {}) => runNativeProcess({ executable, spawnImpl, env, timeoutMs, killAfterMs, args, ...options });
+  const resolveExecutable = () => executable || env.OPENCODE_BIN || resolveCliBinary('opencode', env);
+  const invoke = (args, options = {}) => runNativeProcess({ executable: resolveExecutable(), spawnImpl, env, timeoutMs, killAfterMs, args, ...options });
   async function nativeApi(method, path, { cwd, signal, body } = {}) {
     const args = ['api', method, path];
     if (body) args.push('--data', JSON.stringify(body));

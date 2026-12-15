@@ -5,6 +5,13 @@ import { lstat, open, readdir, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { readPaperHistoryMessage } from './codex-runtime.mjs';
+import { resolveCliBinary } from './cli-discovery.mjs';
+import {
+  CLAUDE_CLI_STATUS_ARGS,
+  CLAUDE_CLI_TEXT_STATUS_ARGS,
+  needsClaudeTextStatusFallback,
+  parseClaudeCliLoginStatus,
+} from './claude-auth.mjs';
 
 export const runtimeError = (message, code = 'agent_failed') => Object.assign(new Error(message), { code });
 const stopped = () => runtimeError('生成已停止。', 'stopped');
@@ -73,8 +80,7 @@ export function runNativeProcess({ executable, args, cwd, env, input = '', signa
 }
 
 function executablePath(env) {
-  const local = join(homedir(), '.local', 'node', 'bin', 'claude');
-  return env.CLAUDE_BIN || (existsSync(local) ? local : 'claude');
+  return env.CLAUDE_BIN || resolveCliBinary('claude', env);
 }
 
 export async function projectDirectory(cwd) {
@@ -169,12 +175,18 @@ async function claudeTranscript({ cwd, path, sessionId, signal }) {
   } finally { await file.close(); }
 }
 
-export function createClaudeRuntime({ executable, spawnImpl = spawn, env = process.env, timeoutMs = 180_000, killAfterMs = 750 } = {}) {
-  executable ||= executablePath(env);
-  const invoke = (args, options = {}) => runNativeProcess({ executable, spawnImpl, env, timeoutMs, killAfterMs, args, ...options });
-  async function applyActivity(sessions, cwd, signal) {
+export function createClaudeRuntime({ executable, spawnImpl = spawn, env = process.env, agentAuth, timeoutMs = 180_000, killAfterMs = 750 } = {}) {
+  const resolveExecutable = () => executable || executablePath(env);
+  const resolveClaudeEnv = () => {
+    if (!agentAuth?.resolveClaudeExecutionEnv) {
+      return { allowed: true, disconnected: false, env, credentialScope: 'system-shared' };
+    }
+    return agentAuth.resolveClaudeExecutionEnv(env);
+  };
+  const invoke = (args, options = {}) => runNativeProcess({ executable: resolveExecutable(), spawnImpl, env, timeoutMs, killAfterMs, args, ...options });
+  async function applyActivity(sessions, cwd, signal, runEnv = env) {
     try {
-      const response = await invoke(['agents', '--json', '--cwd', cwd], { cwd, signal, timeoutMs: 10_000 });
+      const response = await invoke(['agents', '--json', '--cwd', cwd], { cwd, env: runEnv, signal, timeoutMs: 10_000 });
       const active = JSON.parse(response.output);
       if (response.code !== 0 || !Array.isArray(active) || active.length > 1000) return;
       const busy = new Set();
@@ -187,7 +199,8 @@ export function createClaudeRuntime({ executable, spawnImpl = spawn, env = proce
   }
   return {
     async listSessions({ cwd, signal } = {}) {
-      const project = await claudeProjectPath(cwd, env);
+      const authEnv = resolveClaudeEnv();
+      const project = await claudeProjectPath(cwd, authEnv.env);
       let files;
       try { files = await readdir(project.path, { withFileTypes: true }); }
       catch (error) { if (error.code === 'ENOENT') return { sessions: [], detail: CLAUDE_READ_ONLY }; throw runtimeError('Claude Code 项目历史不可读取。', 'history_unavailable'); }
@@ -203,18 +216,20 @@ export function createClaudeRuntime({ executable, spawnImpl = spawn, env = proce
         try { const { messages, truncated, ...session } = await claudeTranscript({ cwd: project.directory, path: project.path, sessionId: entry.id, signal }); sessions.push(session); }
         catch (error) { if (error.code === 'stopped') throw error; skipped++; }
       }
-      if (sessions.length) await applyActivity(sessions, project.directory, signal);
+      if (sessions.length) await applyActivity(sessions, project.directory, signal, authEnv.env);
       return { sessions, detail: `${CLAUDE_READ_ONLY}${skipped ? ` ${skipped} 条记录无法安全核验，未显示。` : ''}${candidates.length > 100 ? ' 当前显示最近 100 条记录。' : ''}` };
     },
     async readSession({ cwd, sessionId, signal } = {}) {
-      const project = await claudeProjectPath(cwd, env);
+      const authEnv = resolveClaudeEnv();
+      const project = await claudeProjectPath(cwd, authEnv.env);
       const session = await claudeTranscript({ cwd: project.directory, path: project.path, sessionId, signal });
-      await applyActivity([session], project.directory, signal);
+      await applyActivity([session], project.directory, signal, authEnv.env);
       return session;
     },
     async probe({ signal } = {}) {
       let version;
       try {
+        const authEnv = resolveClaudeEnv();
         const installed = await invoke(['--version'], { signal, timeoutMs: 10_000 });
         if (installed.code !== 0) throw runtimeError('Claude Code 版本检测失败。');
         version = installed.output.trim().slice(0, 100);
@@ -222,14 +237,92 @@ export function createClaudeRuntime({ executable, spawnImpl = spawn, env = proce
         if (help.code !== 0 || ['--safe-mode', '--tools', '--strict-mcp-config', '--permission-prompts', '--include-partial-messages'].some((flag) => !help.output.includes(flag))) {
           return status({ state: 'error', version, detail: '此 Claude Code 版本缺少安全隔离或流式协议参数，请升级后重新检测。' });
         }
-        const auth = await invoke(['auth', 'status', '--json'], { signal, timeoutMs: 10_000 });
-        if (JSON.parse(auth.output).loggedIn !== true) return status({ state: 'needs-auth', version, detail: '请在本机终端完成 claude auth login 后重新检测；平台不会读取或代管登录凭据。' });
-        return status({ state: 'ready', version, detail: '使用本机认证，仅处理显式提供的文字；工具、MCP、插件、交互权限和图片均未开放。' });
+        if (authEnv.missingProfileDir) {
+          return status({
+            state: 'needs-auth',
+            version,
+            disconnected: true,
+            canLogin: true,
+            detail: authEnv.detail,
+          });
+        }
+        const auth = await invoke(CLAUDE_CLI_STATUS_ARGS, { env: authEnv.env, signal, timeoutMs: 10_000 });
+        let parsed = parseClaudeCliLoginStatus(auth.output);
+        if (parsed && needsClaudeTextStatusFallback(auth.output, parsed)) {
+          try {
+            const textStatus = await invoke(CLAUDE_CLI_TEXT_STATUS_ARGS, { env: authEnv.env, signal, timeoutMs: 5_000 });
+            if (textStatus.output.trim()) parsed = parseClaudeCliLoginStatus(auth.output, textStatus.output) || parsed;
+          } catch {
+          }
+        }
+        const account = parsed?.loggedIn
+          ? {
+              ...(parsed.email ? { identity: parsed.email } : {}),
+              ...(parsed.plan ? { plan: parsed.plan } : {}),
+              authKind: parsed.authKind,
+              credentialScope: authEnv.credentialScope,
+              ...(authEnv.profileLabel ? { profileLabel: authEnv.profileLabel } : {}),
+              ...(parsed.loginExpiresAt ? { expiresAt: parsed.loginExpiresAt } : {}),
+            }
+          : undefined;
+        if (authEnv.disconnected || agentAuth?.isClaudeDisconnected()) {
+          const detectedSystemAccount = account
+            ? {
+                ...(account.identity ? { identity: account.identity } : {}),
+                ...(account.plan ? { plan: account.plan } : {}),
+                authKind: account.authKind,
+              }
+            : undefined;
+          return status({
+            state: 'needs-auth',
+            version,
+            disconnected: true,
+            canLogin: true,
+            ...(detectedSystemAccount ? { detectedSystemAccount } : {}),
+            detail: detectedSystemAccount
+              ? '已断开本机 Claude Code 订阅连接；可一键重新接入或重新登录。'
+              : '已断开 Claude Code 连接；请点击一键登录继续使用。',
+          });
+        }
+        if (!parsed) {
+          return status({
+            state: 'error',
+            version,
+            canLogin: true,
+            detail: '无法解析 Claude Code 认证状态，请检查本机 CLI 版本后重试。',
+          });
+        }
+        if (!parsed.loggedIn) {
+          return status({
+            state: 'needs-auth',
+            version,
+            canLogin: true,
+            detail: '尚未登录 Claude Code；可直接点击一键登录（浏览器授权）完成接入。',
+          });
+        }
+        const authSummary = parsed.authKind === 'subscription'
+          ? authEnv.credentialScope === 'external-profile'
+            ? `复用目录 ${authEnv.profileLabel || '外部账号'} 的 Claude${parsed.plan ? ` ${parsed.plan}` : ''} 订阅`
+            : `复用本机 Claude${parsed.plan ? ` ${parsed.plan}` : ''} 订阅`
+          : parsed.authKind === 'api-key'
+            ? '使用本机 API Key 认证'
+            : '使用本机认证';
+        return status({
+          state: 'ready',
+          version,
+          canLogin: true,
+          ...(account ? { account } : {}),
+          detail: `${authSummary}，仅处理显式提供的文字；工具、MCP、插件、交互权限和图片均未开放。`,
+        });
       } catch (error) {
         return status({ state: error.code === 'not-installed' ? 'not-installed' : 'error', ...(version ? { version } : {}), detail: error.code === 'not-installed' ? '未安装 Claude Code CLI。' : '无法检测 Claude Code，请检查本机 CLI 配置后重试。' });
       }
     },
     async run({ prompt, cwd, nativeSessionId, signal, onEvent = () => {} }) {
+      const authEnv = resolveClaudeEnv();
+      if (!authEnv.allowed) {
+        throw runtimeError(authEnv.detail || '已断开 Claude Code 连接，请重新接入或登录后重试。', 'needs-auth');
+      }
       if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 2_000_000) throw runtimeError('发送给 Claude Code 的文字无效。', 'invalid_input');
       if (nativeSessionId && !SESSION.test(nativeSessionId)) throw runtimeError('Claude Code 会话标识无效。', 'invalid_session');
       let sessionId = nativeSessionId;
@@ -241,7 +334,7 @@ export function createClaudeRuntime({ executable, spawnImpl = spawn, env = proce
       // Restricted mode ignores native connection settings; safe mode and empty tools/MCP retain the text-only boundary.
       const args = ['--print', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--safe-mode', '--disable-slash-commands', '--tools', '', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--permission-mode', 'dontAsk', '--permission-prompts', 'none'];
       if (nativeSessionId) args.push('--resume', nativeSessionId);
-      const response = await invoke(args, { cwd, input: prompt, signal, onLine(line) {
+      const response = await invoke(args, { cwd, env: authEnv.env, input: prompt, signal, onLine(line) {
         const event = JSON.parse(line);
         if (event.session_id) {
           if (!SESSION.test(event.session_id) || (sessionId && event.session_id !== sessionId)) throw runtimeError('Claude Code 返回了不匹配的原生会话。', 'protocol_error');

@@ -40,6 +40,7 @@ import { MinimalSidebar } from './MinimalSidebar';
 import { CompanionAIConversation, CompanionChatBar, CompanionPanel } from './CompanionPanel';
 import { BackupControls } from '../features/settings/BackupControls';
 import { AISettingsForm } from '../features/settings/AISettingsForm';
+import { NativeAgentsCard } from '../features/settings/NativeAgentsCard';
 import './workbench-shell.css';
 import './minimal-reader.css';
 
@@ -678,6 +679,8 @@ export function App() {
               }}/>
             ) : (
               <div className="settings-content">
+                <NativeAgentsCard />
+                <div className="settings-divider" />
                 <AISettingsForm />
                 <div className="settings-divider" />
                 <p>

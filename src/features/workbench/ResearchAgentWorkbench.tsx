@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { GitFork, ArrowUp, ArrowUpRight, BookOpen, ChevronDown, ChevronRight, ImagePlus, Plus, Search, Square, X } from 'lucide-react';
 import type { AIConnectionId, AIRequest, ContextSnapshot, Conversation } from '../../domain/types';
 import type { ResearchAgentCapability } from '../../domain/research-agent';
-import { connectionLabel } from '../../services/agents';
+import { AGENTS_CHANGED_EVENT, agentAccountSummary, agentLoginErrorMessage, cancelAgentLogin, connectionLabel, loginAgent, type AgentLoginMode } from '../../services/agents';
 import { getActiveConversation, useWorkspace } from '../../services/workspace';
 import { stopAI } from '../../services/ai';
 import { branchResearchChat, applyResearchSuggestion, changeResearchAgent, clearResearchFocus, createResearchConversation, discussionAnchor, discussionGroupKey, getResearchAgentCapabilities, isResearchConversation, keepResearchDraft, openResearchConversation, removeCarried, researchConversationLists, splitByRecency, EARLIER_AFTER_DAYS, stopResearchRun, submitResearchRun, undoResearchSuggestion } from '../../services/research-agent';
@@ -157,6 +157,8 @@ export function ResearchAgentDock({ researchId, compact = false }: { researchId:
   const [capabilityError, setCapabilityError] = useState('');
   const [error, setError] = useState('');
   const [configOpen, setConfigOpen] = useState(false);
+  const [loginBusy, setLoginBusy] = useState<'codex' | 'claude' | null>(null);
+  const [loginNotice, setLoginNotice] = useState('');
   const [pendingImages, setPendingImages] = useState(0);
   const [draggingImages, setDraggingImages] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -176,7 +178,33 @@ export function ResearchAgentDock({ researchId, compact = false }: { researchId:
   const nativeReadOnly = !!conversation && !isResearchConversation(data, conversation);
   const text = conversation?.input ?? '';
   async function detect() { setCapabilityError(''); try { setCapabilities(await getResearchAgentCapabilities()); } catch (problem) { setCapabilityError((problem as Error).message); } }
+  async function connectInline(id: 'codex' | 'claude', mode: AgentLoginMode) {
+    setLoginBusy(id);
+    setLoginNotice(mode === 'local' ? '正在接入本机订阅…' : '正在等待浏览器授权完成…');
+    setCapabilityError('');
+    try {
+      const result = await loginAgent(id, mode);
+      await detect();
+      if (result.ok) {
+        const summary = agentAccountSummary(result.agent?.account);
+        setLoginNotice(`已接入 ${connectionLabel(id)}${summary ? `（${summary}）` : ''}`);
+      } else {
+        setLoginNotice('');
+        setCapabilityError(agentLoginErrorMessage(result.reason));
+      }
+    } catch (caught) {
+      setLoginNotice('');
+      setCapabilityError(caught instanceof Error ? caught.message : '登录失败，请重试。');
+    } finally {
+      setLoginBusy(null);
+    }
+  }
   useEffect(() => { if (!conversation) createResearchConversation(researchId, 'model', { navigate: false }); void detect(); }, [researchId]);
+  useEffect(() => {
+    const onChanged = () => { void detect(); };
+    window.addEventListener(AGENTS_CHANGED_EVENT, onChanged);
+    return () => window.removeEventListener(AGENTS_CHANGED_EVENT, onChanged);
+  }, []);
   useEffect(() => { if (input.current) { input.current.style.height = 'auto'; input.current.style.height = `${Math.min(input.current.scrollHeight, 136)}px`; } }, [text, conversation?.id]);
   useEffect(() => {
     setError('');
@@ -215,7 +243,11 @@ export function ResearchAgentDock({ researchId, compact = false }: { researchId:
       <div className="research-agent-composer-foot"><button type="button" className="research-agent-connection" aria-label="选择研究助手" onClick={() => setConfigOpen(!configOpen)} aria-expanded={configOpen}>{connectionLabel(connectionId)}<ChevronDown size={12}/></button><span className="research-agent-permission" title="仅使用已关联研究资料；成果与修改建议在应用中保存">只读资料</span><button type="button" className="research-agent-add-image" aria-label="添加图片" title="添加图片，也可粘贴或拖入；PNG / JPEG / WebP，最多 4 张、每张 8 MB" disabled={!conversation || nativeReadOnly || pendingImages > 0} onClick={() => imagePicker.current?.click()}><ImagePlus size={17}/></button><VoiceInput key={conversation?.id} inputRef={input} disabled={nativeReadOnly}/><span className="research-agent-enter-hint">Enter 发送 · Shift Enter 换行</span>{running ? <button key="stop" type="button" className="research-agent-send" onClick={event => { event.preventDefault(); running.researchRun ? stopResearchRun(running.id) : stopAI(running.id); }} aria-label="停止研究"><Square size={16}/></button> : <button key="send" type="submit" className="research-agent-send" disabled={(!text.trim() && !chatImages.length) || !conversation || nativeReadOnly || attachmentBlocked} aria-label="开始研究"><ArrowUp size={19}/></button>}</div>
     </form>
     {nativeReadOnly && <p className="research-agent-native-note">这是原生或经典会话记录，研究工具暂不接续这段会话。<button onClick={() => actions.updateData(next => { next.agentWorkbench = false; })}>到经典工作台继续</button></p>}
-    {configOpen && <div className="research-agent-config" role="dialog" aria-label="选择研究助手"><div className="research-agent-config-heading"><strong>助手</strong><button aria-label="关闭 Agent 配置" onClick={() => setConfigOpen(false)}><X size={16}/></button></div><div className="research-agent-options" role="listbox" aria-label="研究 Agent 连接">{(['codex', 'claude', 'opencode', 'model', 'demo'] as const).map(id => <button type="button" role="option" aria-selected={connectionId === id} key={id} disabled={!!running} onClick={() => { try { changeResearchAgent(researchId, id); setError(''); setConfigOpen(false); } catch (problem) { setError((problem as Error).message); } }}><span>{connectionLabel(id)}</span>{connectionId === id && <span aria-hidden="true">✓</span>}</button>)}</div><div className="research-agent-config-status"><span role="status">{capabilityError || (capability?.research ? '研究工具已连接' : capability?.detail) || '正在检测连接…'}</span><button onClick={() => void detect()}>重新检测</button></div></div>}
+    {configOpen && <div className="research-agent-config" role="dialog" aria-label="选择研究助手"><div className="research-agent-config-heading"><strong>助手</strong><button aria-label="关闭 Agent 配置" onClick={() => setConfigOpen(false)}><X size={16}/></button></div><div className="research-agent-options" role="listbox" aria-label="研究 Agent 连接">{(['codex', 'claude', 'opencode', 'model', 'demo'] as const).map(id => {
+      const item = capabilities.find(entry => entry.id === id);
+      const summary = agentAccountSummary(item?.account);
+      return <button type="button" role="option" aria-selected={connectionId === id} key={id} disabled={!!running} onClick={() => { try { changeResearchAgent(researchId, id); setError(''); setLoginNotice(''); setConfigOpen(false); } catch (problem) { setError((problem as Error).message); } }}><span className="research-agent-option-text"><span>{connectionLabel(id)}</span>{summary && <small>{summary}</small>}</span>{connectionId === id && <span aria-hidden="true">✓</span>}</button>;
+    })}</div><div className="research-agent-config-status"><span role="status">{loginNotice || capabilityError || (capability?.research ? `研究工具已连接${agentAccountSummary(capability.account) ? ` · ${agentAccountSummary(capability.account)}` : ''}` : capability?.detail) || '正在检测连接…'}</span>{(connectionId === 'codex' || connectionId === 'claude') && capability?.state === 'needs-auth' && (loginBusy === connectionId ? <button type="button" onClick={() => void cancelAgentLogin(connectionId)}>取消</button> : <button type="button" disabled={loginBusy !== null} onClick={() => void connectInline(connectionId, capability.disconnected && capability.detectedSystemAccount ? 'local' : 'browser')}>{capability.disconnected && capability.detectedSystemAccount ? '一键接入' : '一键登录'}</button>)}<button type="button" disabled={loginBusy !== null} onClick={() => void detect()}>重新检测</button></div></div>}
 
   </section>;
 }

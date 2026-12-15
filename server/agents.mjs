@@ -7,6 +7,7 @@ import { createCodexRuntime, sanitizeAgentProgress, sanitizeAgentItem } from './
 import { createManagedRunStore } from './managed-runs.mjs';
 import { createClaudeRuntime } from './claude-runtime.mjs';
 import { createOpenCodeRuntime } from './opencode-runtime.mjs';
+import { createAgentAuthCoordinator } from './agent-auth.mjs';
 import { createProjectStore } from './projects.mjs';
 import { writeProjectFiles } from './project-files.mjs';
 import { IMAGE_LIMITS, MAX_IMAGE_BODY_BYTES, decodeImageDataURL, regionImageName, writeRegionImages, imageRequestManifest } from './images.mjs';
@@ -265,8 +266,10 @@ const projectMessages = {
 };
 const requestKey = (body) => hash(JSON.stringify(identityKeys.map((key) => body[key])));
 
-export function createAgentHandler({ env = process.env, runtimes, stateDir = env.AI_AGENT_STATE_DIR || join(tmpdir(), `read-paper-agents-${process.getuid?.() ?? 'local'}`), timeoutMs = 180_000, probeTimeoutMs = 12_000, ports: allowedPorts } = {}) {
-  const adapters = runtimes || { codex: createCodexRuntime({ env }), claude: createClaudeRuntime({ env }), opencode: createOpenCodeRuntime({ env }) };
+export function createAgentHandler({ env = process.env, runtimes, agentAuth, stateDir = env.AI_AGENT_STATE_DIR || join(tmpdir(), `read-paper-agents-${process.getuid?.() ?? 'local'}`), timeoutMs = 180_000, probeTimeoutMs = 12_000, ports: allowedPorts } = {}) {
+  const directory = resolve(stateDir);
+  const auth = agentAuth || createAgentAuthCoordinator({ stateDir: directory, env });
+  const adapters = runtimes || { codex: createCodexRuntime({ env, agentAuth: auth }), claude: createClaudeRuntime({ env, agentAuth: auth }), opencode: createOpenCodeRuntime({ env }) };
   const ports = new Set(allowedPorts || [Number(env.AI_PORT || 8787), Number(env.AI_APP_PORT || 5173), 5173, 5174, 4173]);
   const active = new Map();
   const lifecycle = new AbortController();
@@ -277,12 +280,37 @@ export function createAgentHandler({ env = process.env, runtimes, stateDir = env
   let readingRuns = 0;
   const nativeBusy = new Map();
   const recent = new Set();
-  const directory = resolve(stateDir);
   const ready = mkdir(directory, { recursive: true, mode: 0o700 });
   const projects = createProjectStore({ stateDir: directory, runtimes: adapters, isBusy: (agent, id) => nativeBusy.has(`${agent}:${id}`) });
   const managed = createManagedRunStore({ directory: join(directory, 'managed-runs'), onFailure: record => active.get(requestKey(record.identity))?.stop() });
   let probes;
   let probeAt = 0;
+  const invalidateProbeCache = () => { probes = undefined; probeAt = 0; };
+  async function probeOne(id) {
+    const label = { codex: 'Codex', claude: 'Claude Code', opencode: 'OpenCode' }[id];
+    const loginInProgress = auth.isLoginActive?.(id) === true;
+    try {
+      const status = adapters[id]?.probe ? await inspectRuntime(adapters[id], 'probe') : { state: 'not-installed' };
+      return {
+        id,
+        name: label,
+        ...status,
+        ...(loginInProgress ? { loginInProgress: true } : {}),
+        installation: INSTALLATION[id],
+        capabilities: { images: false, tools: status.state === 'ready', resume: true, permissions: 'read-only', ...status.capabilities },
+      };
+    } catch {
+      return {
+        id,
+        name: label,
+        state: 'error',
+        ...(loginInProgress ? { loginInProgress: true } : {}),
+        detail: '检测超时或 CLI 不可用；请检查本机安装或登录后重试。',
+        installation: INSTALLATION[id],
+        capabilities: { images: false, tools: false, resume: true, permissions: 'read-only' },
+      };
+    }
+  }
   async function inspectRuntime(adapter, method) {
     if (lifecycle.signal.aborted) throw failure(503, 'service_stopped', '本机助手服务已停止。');
     const controller = new AbortController();
@@ -301,15 +329,10 @@ export function createAgentHandler({ env = process.env, runtimes, stateDir = env
       })]);
     } finally { clearTimeout(timer); signal.removeEventListener('abort', cancel); }
   }
-  async function probeAll() {
-    if (probes && Date.now() - probeAt < 15_000) return probes;
+  async function probeAll(force = false) {
+    if (!force && probes && Date.now() - probeAt < 15_000) return probes;
     probeAt = Date.now();
-    probes = Promise.all(['codex', 'claude', 'opencode'].map(async (id) => {
-      try {
-        const status = adapters[id]?.probe ? await inspectRuntime(adapters[id], 'probe') : { state: 'not-installed' };
-        return { id, name: { codex: 'Codex', claude: 'Claude Code', opencode: 'OpenCode' }[id], ...status, installation: INSTALLATION[id], capabilities: { images: false, tools: status.state === 'ready', resume: true, permissions: 'read-only', ...status.capabilities } };
-      } catch { return { id, name: { codex: 'Codex', claude: 'Claude Code', opencode: 'OpenCode' }[id], state: 'error', detail: '检测超时或 CLI 不可用；请在终端检查后重试。', installation: INSTALLATION[id], capabilities: { images: false, tools: false, resume: true, permissions: 'read-only' } }; }
-    }));
+    probes = Promise.all(['codex', 'claude', 'opencode'].map((id) => probeOne(id)));
     return probes;
   }
   async function saveMapping(key, value) {
@@ -584,6 +607,119 @@ export function createAgentHandler({ env = process.env, runtimes, stateDir = env
       if (req.url === '/api/ai/agents' && req.method === 'GET') {
         res.setHeader('Content-Type', 'application/json; charset=utf-8'); res.end(JSON.stringify({ agents: await probeAll() })); return true;
       }
+      if (req.url === '/api/ai/agents/refresh') {
+        if (req.method !== 'POST') throw failure(405, 'method_not_allowed', '此接口仅支持 POST。');
+        invalidateProbeCache();
+        res.setHeader('Content-Type', 'application/json; charset=utf-8'); res.end(JSON.stringify({ agents: await probeAll(true) })); return true;
+      }
+      if (req.url === '/api/ai/agents/login') {
+        if (req.method !== 'POST') throw failure(405, 'method_not_allowed', '此接口仅支持 POST。');
+        const input = await readBody(req, MAX_BYTES);
+        if (!record(input) || !only(input, ['connectionId', 'mode']) || !['codex', 'claude'].includes(input.connectionId)) {
+          throw invalid('仅支持 Codex 或 Claude Code 应用内登录。');
+        }
+        const mode = input.mode ?? 'browser';
+        if (input.connectionId === 'codex' && !['local', 'browser', 'device-code'].includes(mode)) {
+          throw invalid('不支持的 Codex 登录方式。');
+        }
+        if (input.connectionId === 'claude' && !['local', 'browser'].includes(mode)) {
+          throw invalid('不支持的 Claude Code 登录方式。');
+        }
+        res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+        const writeLoginEvent = (event) => {
+          if (!res.destroyed && !res.writableEnded) res.write(`${JSON.stringify(event)}\n`);
+        };
+        const onProgress = (event) => writeLoginEvent({ type: 'progress', connectionId: input.connectionId, ...event });
+        const loginOutcome = input.connectionId === 'codex'
+          ? await auth.loginCodex({ mode, signal: lifecycle.signal, onProgress })
+          : await auth.loginClaude({ mode, signal: lifecycle.signal, onProgress });
+        if (loginOutcome.ok && input.connectionId === 'codex') {
+          await adapters.codex?.resetConnections?.().catch(() => {});
+        }
+        invalidateProbeCache();
+        const agent = await probeOne(input.connectionId);
+        const ok = Boolean(loginOutcome.ok) && agent.state === 'ready';
+        const reason = ok ? undefined : (loginOutcome.reason || (agent.state === 'not-installed' ? 'local_unavailable' : 'login_failed'));
+        writeLoginEvent({
+          type: 'result',
+          ok,
+          connectionId: input.connectionId,
+          agent,
+          ...(reason ? { reason } : {}),
+          ...(loginOutcome.verificationUrl ? { verificationUrl: loginOutcome.verificationUrl } : {}),
+          ...(loginOutcome.userCode ? { userCode: loginOutcome.userCode } : {}),
+        });
+        res.end();
+        return true;
+      }
+      if (req.url === '/api/ai/agents/login/cancel') {
+        if (req.method !== 'POST') throw failure(405, 'method_not_allowed', '此接口仅支持 POST。');
+        const input = await readBody(req, MAX_BYTES);
+        if (!record(input) || !only(input, ['connectionId']) || !['codex', 'claude'].includes(input.connectionId)) {
+          throw invalid('请指定要取消登录的助手。');
+        }
+        const cancelled = auth.cancelLogin(input.connectionId);
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.end(JSON.stringify({ cancelled }));
+        return true;
+      }
+      if (req.url === '/api/ai/agents/disconnect') {
+        if (req.method !== 'POST') throw failure(405, 'method_not_allowed', '此接口仅支持 POST。');
+        const input = await readBody(req, MAX_BYTES);
+        if (!record(input) || !only(input, ['connectionId']) || !['codex', 'claude'].includes(input.connectionId)) {
+          throw invalid('仅支持断开 Codex 或 Claude Code 连接。');
+        }
+        await auth.disconnect(input.connectionId);
+        if (input.connectionId === 'codex') {
+          await adapters.codex?.resetConnections?.().catch(() => {});
+        }
+        invalidateProbeCache();
+        const agent = await probeOne(input.connectionId);
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.end(JSON.stringify({ ok: true, agent }));
+        return true;
+      }
+      if (req.url === '/api/ai/agents/profiles/scan') {
+        if (req.method !== 'POST') throw failure(405, 'method_not_allowed', '此接口仅支持 POST。');
+        const input = await readBody(req, MAX_BYTES);
+        if (!record(input) || !only(input, ['connectionId']) || !['codex', 'claude'].includes(input.connectionId)) {
+          throw invalid('仅支持扫描 Codex 或 Claude Code 的多目录账号。');
+        }
+        const profiles = await auth.scanProfiles(input.connectionId);
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.end(JSON.stringify({ profiles }));
+        return true;
+      }
+      if (req.url === '/api/ai/agents/profiles/attach') {
+        if (req.method !== 'POST') throw failure(405, 'method_not_allowed', '此接口仅支持 POST。');
+        const input = await readBody(req, MAX_BYTES);
+        if (
+          !record(input) ||
+          !only(input, ['connectionId', 'receipt', 'directory']) ||
+          !['codex', 'claude'].includes(input.connectionId) ||
+          (input.receipt !== undefined && (typeof input.receipt !== 'string' || !input.receipt.trim() || input.receipt.length > 128)) ||
+          (input.directory !== undefined && (typeof input.directory !== 'string' || !input.directory.trim() || input.directory.length > 4096))
+        ) {
+          throw invalid('请指定要切换的账号目录。');
+        }
+        let attached;
+        try {
+          attached = await auth.attachProfile(input.connectionId, {
+            receipt: input.receipt?.trim(),
+            directory: input.directory?.trim(),
+          });
+        } catch (error) {
+          throw failure(400, 'profile_attach_failed', error instanceof Error ? error.message : '无法切换到所选账号目录。');
+        }
+        if (input.connectionId === 'codex') {
+          await adapters.codex?.resetConnections?.().catch(() => {});
+        }
+        invalidateProbeCache();
+        const agent = await probeOne(input.connectionId);
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.end(JSON.stringify({ ok: true, agent, profile: attached.profile }));
+        return true;
+      }
       if (req.url === '/api/ai/agents/codex/capabilities' && req.method === 'GET') {
         if (!adapters.codex?.capabilities) throw failure(503, 'capabilities_unavailable', '当前 Codex 版本不能读取 Skills 与模型，请升级后重试。');
         const capabilities = await inspectRuntime(adapters.codex, 'capabilities');
@@ -804,6 +940,7 @@ export function createAgentHandler({ env = process.env, runtimes, stateDir = env
   handler.close = () => {
     closing ??= (async () => {
       lifecycle.abort();
+      auth.close();
       for (const running of active.values()) running.stop();
       const projectClosing = projects.close();
       await Promise.allSettled([...active.values()].map(running => running.recordPromise).filter(Boolean));

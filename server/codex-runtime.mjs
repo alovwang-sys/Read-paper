@@ -7,6 +7,8 @@ import { StringDecoder } from 'node:string_decoder';
 import { stripVTControlCharacters } from 'node:util';
 import { inspectTikHubSkill, createTikHubBridge, TIKHUB_TOOL } from './tikhub-tools.mjs';
 import { IMAGE_LIMITS } from './images.mjs';
+import { resolveCliBinary } from './cli-discovery.mjs';
+import { formatCodexPlanLabel } from './subscription-plan-label.mjs';
 
 const PROFILE = 'read_paper_materials';
 const safeError = (message, code = 'agent_failed') => Object.assign(new Error(message), { code });
@@ -418,7 +420,12 @@ function visibleHistory(turns, env) {
   return { messages: groups.flatMap(group => group.messages), turns: groups.map(group => group.turn), truncated };
 }
 
-export function createCodexRuntime({ executable = 'codex', spawnImpl = spawn, tikhubSpawnImpl, env = process.env, rpcTimeoutMs = 15_000, idleTimeoutMs = 10 * 60_000, interruptTimeoutMs = 5_000 } = {}) {
+export function createCodexRuntime({ executable, spawnImpl = spawn, tikhubSpawnImpl, env = process.env, agentAuth, rpcTimeoutMs = 15_000, idleTimeoutMs = 10 * 60_000, interruptTimeoutMs = 5_000 } = {}) {
+  const resolveExecutable = () => executable || env.CODEX_BIN || resolveCliBinary('codex', env);
+  const resolveAuthEnv = async () => {
+    if (!agentAuth) return { allowed: true, env, credentialScope: 'system-shared' };
+    return agentAuth.resolveCodexExecutionEnv(env);
+  };
   const managed = new Map();
   const owned = new Set();
   let closed = false;
@@ -437,6 +444,9 @@ export function createCodexRuntime({ executable = 'codex', spawnImpl = spawn, ti
     }
   };
   return {
+    async resetConnections() {
+      await Promise.allSettled([...owned].filter(record => !record.active).map(record => release(record)));
+    },
     async close() {
       closed = true;
       await Promise.allSettled([...owned].map(async record => {
@@ -507,12 +517,14 @@ export function createCodexRuntime({ executable = 'codex', spawnImpl = spawn, ti
     },
     async listSessions({ cwd, signal }) {
       cwd = await projectCwd(cwd);
-      const client = createCodexClient({ executable, spawnImpl, env, cwd, signal, rpcTimeoutMs });
+      const authEnv = await resolveAuthEnv();
+      if (!authEnv.allowed) throw safeError(authEnv.detail || '已断开 Codex 连接，请重新接入或登录后重试。', 'needs-auth');
+      const client = createCodexClient({ executable: resolveExecutable(), spawnImpl, env: authEnv.env, cwd, signal, rpcTimeoutMs });
       try {
         await client.initialize();
         const listed = await client.rpc('thread/list', { cwd, limit: 100, sortKey: 'updated_at', sortDirection: 'desc', useStateDbOnly: true, sourceKinds: ['cli', 'vscode', 'exec', 'appServer'] });
         if (!Array.isArray(listed.data)) throw safeError('Codex 返回了无效会话列表。', 'protocol_error');
-        const summaries = await Promise.all(listed.data.slice(0, 100).map((thread) => projectThread(thread, cwd, env)));
+        const summaries = await Promise.all(listed.data.slice(0, 100).map((thread) => projectThread(thread, cwd, authEnv.env)));
         return { sessions: summaries.filter(Boolean), ...(typeof listed.nextCursor === 'string' && listed.nextCursor ? { nextCursor: listed.nextCursor } : {}), detail: SESSION_STATE_REASON };
       } finally { await client.shutdown(); }
     },
@@ -520,11 +532,13 @@ export function createCodexRuntime({ executable = 'codex', spawnImpl = spawn, ti
       cwd = await projectCwd(cwd);
       if (!sessionIdValid(sessionId)) throw safeError('Codex 会话标识无效。', 'invalid_session');
       if (requestedCursor !== undefined && (typeof requestedCursor !== 'string' || !requestedCursor || requestedCursor.length > 4000 || /[\x00-\x1f]/.test(requestedCursor))) throw safeError('Codex 历史分页标识无效。', 'invalid_session');
-      const client = createCodexClient({ executable, spawnImpl, env, cwd, signal, rpcTimeoutMs });
+      const authEnv = await resolveAuthEnv();
+      if (!authEnv.allowed) throw safeError(authEnv.detail || '已断开 Codex 连接，请重新接入或登录后重试。', 'needs-auth');
+      const client = createCodexClient({ executable: resolveExecutable(), spawnImpl, env: authEnv.env, cwd, signal, rpcTimeoutMs });
       try {
         await client.initialize();
         const { thread } = await client.rpc('thread/read', { threadId: sessionId, includeTurns: false });
-        const summary = thread?.id === sessionId ? await projectThread(thread, cwd, env) : undefined;
+        const summary = thread?.id === sessionId ? await projectThread(thread, cwd, authEnv.env) : undefined;
         if (!summary) throw safeError('此 Codex 会话不属于当前研究目录。', 'invalid_session');
         const turns = new Map();
         let cursor = requestedCursor;
@@ -540,7 +554,7 @@ export function createCodexRuntime({ executable = 'codex', spawnImpl = spawn, ti
           if (nextCursor === cursor || page === 1) { truncated = true; break; }
           cursor = nextCursor;
         }
-        let history = visibleHistory([...turns.values()].reverse(), env);
+        let history = visibleHistory([...turns.values()].reverse(), authEnv.env);
         if (history.turns.length < turns.size) {
           // A display budget may trim older turns; obtain the cursor after exactly the retained page.
           let limit = Math.max(1, history.turns.length);
@@ -548,7 +562,7 @@ export function createCodexRuntime({ executable = 'codex', spawnImpl = spawn, ti
             const listed = await client.rpc('thread/turns/list', { threadId: sessionId, limit, sortDirection: 'desc', itemsView: 'full', ...(requestedCursor ? { cursor: requestedCursor } : {}) });
             if (!Array.isArray(listed.data) || listed.data.length > limit) throw safeError('Codex 返回了无效历史分页，未跳过原有回合。', 'protocol_error');
             const retained = new Map(listed.data.filter(turn => sessionIdValid(turn.id)).map(turn => [turn.id, turn]));
-            history = visibleHistory([...retained.values()].reverse(), env);
+            history = visibleHistory([...retained.values()].reverse(), authEnv.env);
             nextCursor = typeof listed.nextCursor === 'string' ? listed.nextCursor : undefined;
             if (nextCursor && nextCursor === requestedCursor) throw safeError('Codex 历史分页位置未推进。', 'protocol_error');
             if (history.turns.length === retained.size) break;
@@ -560,14 +574,16 @@ export function createCodexRuntime({ executable = 'codex', spawnImpl = spawn, ti
       } finally { await client.shutdown(); }
     },
     async capabilities({ signal } = {}) {
+      const authEnv = await resolveAuthEnv();
+      if (!authEnv.allowed) throw safeError(authEnv.detail || '已断开 Codex 连接，请重新接入或登录后重试。', 'needs-auth');
       const cwd = await mkdtemp(join(tmpdir(), 'read-paper-codex-capabilities-'));
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 20_000);
       let client;
       try {
-        client = createCodexClient({ executable, spawnImpl, env, cwd, signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal, rpcTimeoutMs });
+        client = createCodexClient({ executable: resolveExecutable(), spawnImpl, env: authEnv.env, cwd, signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal, rpcTimeoutMs });
         await client.initialize();
-        const catalog = await desktopCatalog(client, cwd, env);
+        const catalog = await desktopCatalog(client, cwd, authEnv.env);
         return {
           skills: catalog.skills.map(({ id, name, description, enabled, disabledReason }) => ({ id, name, description, enabled, ...(disabledReason ? { disabledReason } : {}) })),
           models: catalog.models.map(({ id, name, isDefault, effort, reasoningEfforts, inputModalities }) => ({ id, name, isDefault, ...(typeof effort === 'string' ? { defaultReasoningEffort: effort } : {}), ...(reasoningEfforts.length ? { reasoningEfforts } : {}), ...(inputModalities ? { inputModalities } : {}) })),
@@ -577,26 +593,75 @@ export function createCodexRuntime({ executable = 'codex', spawnImpl = spawn, ti
       } finally { clearTimeout(timeout); if (client) await client.shutdown(); await rm(cwd, { recursive: true, force: true }); }
     },
     async probe({ signal, images: imageProbe = false } = {}) {
+      const authEnv = await resolveAuthEnv();
+      if (!authEnv.allowed) {
+        return {
+          state: 'needs-auth',
+          disconnected: true,
+          canLogin: true,
+          ...(authEnv.detectedSystemAccount ? { detectedSystemAccount: authEnv.detectedSystemAccount } : {}),
+          detail: authEnv.detail || '已断开本机 Codex 订阅连接；可一键重新接入或登录其他账号。',
+        };
+      }
       let client;
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), imageProbe ? 20_000 : 10_000);
       const root = await mkdtemp(join(tmpdir(), 'read-paper-codex-probe-'));
       try {
         await writeFile(join(root, 'manifest.json'), '{}');
-        client = createCodexClient({ executable, spawnImpl, env, cwd: root, rpcTimeoutMs, signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal });
+        client = createCodexClient({ executable: resolveExecutable(), spawnImpl, env: authEnv.env, cwd: root, rpcTimeoutMs, signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal });
         const initialized = await client.initialize();
         const version = initialized.userAgent?.match(/codex[^/]*\/([^ ]+)/i)?.[1] || initialized.version;
         const account = await client.rpc('account/read', { refreshToken: false });
-        if (account.requiresOpenaiAuth && !account.account) return { state: 'needs-auth', version, detail: '请在本机终端运行 codex login 后重新检测。' };
+        if (account.requiresOpenaiAuth && !account.account) {
+          return {
+            state: 'needs-auth',
+            version,
+            canLogin: true,
+            ...(authEnv.detectedSystemAccount ? { detectedSystemAccount: authEnv.detectedSystemAccount } : {}),
+            detail: '尚未登录 Codex；可直接点击一键登录（浏览器或设备码）完成接入。',
+          };
+        }
         await verifySandbox(client, root);
-        const models = await modelCatalog(client, env).catch(error => { if (imageProbe) throw error; return []; });
+        const models = await modelCatalog(client, authEnv.env).catch(error => { if (imageProbe) throw error; return []; });
         const images = models.some(model => model.inputModalities?.includes('image'));
         let imageSupport;
         if (imageProbe) {
-          try { imageSupport = Boolean(await configuredImageModel(client, root, env, models)); }
+          try { imageSupport = Boolean(await configuredImageModel(client, root, authEnv.env, models)); }
           catch (error) { if (error.code !== 'images_unsupported') throw error; imageSupport = false; }
         }
-        return { state: 'ready', version, ...(imageProbe ? { images: imageSupport } : {}), detail: '使用本机登录；默认只读材料及所选技能，额外权限由你在当前对话中逐次答复。', capabilities: { images } };
+        const rpcAccount = account.account;
+        const identity = (typeof rpcAccount?.email === 'string' && rpcAccount.email.trim()) || authEnv.account?.identity;
+        const plan = formatCodexPlanLabel(rpcAccount?.planType) || authEnv.account?.plan;
+        const authKind = rpcAccount?.type === 'chatgpt'
+          ? 'subscription'
+          : rpcAccount?.type === 'apiKey'
+            ? 'api-key'
+            : authEnv.account?.authKind || 'unknown';
+        const mergedAccount = (identity || plan || authKind !== 'unknown' || authEnv.profileLabel)
+          ? {
+              ...(identity ? { identity } : {}),
+              ...(plan ? { plan } : {}),
+              authKind,
+              credentialScope: authEnv.credentialScope,
+              ...(authEnv.profileLabel ? { profileLabel: authEnv.profileLabel } : {}),
+              ...(authEnv.account?.expiresAt ? { expiresAt: authEnv.account.expiresAt } : {}),
+            }
+          : undefined;
+        const scopeText = authEnv.credentialScope === 'instance-isolated'
+          ? '使用应用内独立登录'
+          : authEnv.credentialScope === 'external-profile'
+            ? `复用目录 ${authEnv.profileLabel || '外部账号'} 订阅`
+            : '复用本机订阅';
+        return {
+          state: 'ready',
+          version,
+          canLogin: true,
+          ...(mergedAccount ? { account: mergedAccount } : {}),
+          ...(imageProbe ? { images: imageSupport } : {}),
+          detail: `${scopeText}；默认只读材料及所选技能，额外权限由你在当前对话中逐次答复。`,
+          capabilities: { images },
+        };
       } catch (error) {
         return { state: error.code === 'not-installed' ? 'not-installed' : 'error', detail: error.message };
       } finally { clearTimeout(timeout); if (client) await client.shutdown(); await rm(root, { recursive: true, force: true }); }
@@ -637,13 +702,16 @@ export function createCodexRuntime({ executable = 'codex', spawnImpl = spawn, ti
       if (requestId !== undefined && !sessionIdValid(requestId)) throw safeError('Codex 请求标识无效。', 'invalid_input');
       if (nativeToolsVersion !== undefined && nativeToolsVersion !== 1) throw safeError('Codex 原生工具版本无效。', 'invalid_session');
       if (managedKey !== undefined && (typeof managedKey !== 'string' || !/^[A-Za-z0-9_:.-]{1,240}$/.test(managedKey))) throw safeError('Codex 对话绑定无效。', 'invalid_session');
+      const authEnv = await resolveAuthEnv();
+      if (!authEnv.allowed) throw safeError(authEnv.detail || '已断开 Codex 连接，请重新接入或登录后重试。', 'needs-auth');
+      const runEnv = authEnv.env;
       let record = managedKey ? managed.get(managedKey) : undefined;
       if (record?.active) throw safeError('此对话仍在执行上一轮，请等待完成或停止。', 'session_busy');
       if (record && (record.cwd !== cwd || (nativeSessionId && record.threadId && nativeSessionId !== record.threadId))) throw safeError('Codex 对话与研究绑定不一致。', 'invalid_session');
-      if (record?.dead) { await release(record); record = undefined; }
+      if (record && (record.dead || record.codexHome !== runEnv.CODEX_HOME)) { await release(record); record = undefined; }
       if (!record) {
-        record = { key: managedKey, cwd, active: true, initialized: false, nativeToolsVersion };
-        record.client = createCodexClient({ executable, spawnImpl, env, cwd, rpcTimeoutMs,
+        record = { key: managedKey, cwd, codexHome: runEnv.CODEX_HOME, active: true, initialized: false, nativeToolsVersion };
+        record.client = createCodexClient({ executable: resolveExecutable(), spawnImpl, env: runEnv, cwd, rpcTimeoutMs,
           onNotification: message => record.notification?.(message),
           onRequest: message => record.request?.(message),
           onFailure: error => { record.dead = true; record.failure?.(error); },

@@ -504,12 +504,64 @@ export type NativeRun = {
   items: NativeTurnItem[];
   pendingSteer?: NativeUserInput;
 };
+export type AgentAccountInfo = {
+  identity?: string;
+  plan?: string;
+  authKind?: 'subscription' | 'api-key' | 'unknown';
+  credentialScope?: 'system-shared' | 'instance-isolated' | 'external-profile';
+  profileLabel?: string;
+  expiresAt?: string;
+};
+export type ExternalAgentProfile = {
+  agentId: 'codex' | 'claude';
+  directory: string;
+  label: string;
+  identity?: string;
+  plan?: string;
+  authKind: 'subscription' | 'api-key' | 'unknown';
+  isDefault: boolean;
+  isActive: boolean;
+  receipt: string;
+};
+export type LocalConfigSourceId = 'opencode' | 'cc-switch' | 'alma' | 'codex' | 'claude-code';
+export type LocalConfigImportItem = {
+  importId: string;
+  source: LocalConfigSourceId;
+  sourceLabel: string;
+  name: string;
+  protocol?: string;
+  baseUrl: string;
+  models: string[];
+  defaultModel?: string;
+  hasCredential: boolean;
+  disabled?: boolean;
+  issue?: string;
+  compatibleWithModelDirect: boolean;
+  compatibilityNote: string;
+  supportsImages: boolean;
+};
+export type LocalConfigScanSource = {
+  source: LocalConfigSourceId;
+  sourceLabel: string;
+  issue?: string;
+  items: LocalConfigImportItem[];
+};
+export type AgentDetectedSystemAccount = {
+  identity?: string;
+  plan?: string;
+  authKind?: 'subscription' | 'api-key' | 'unknown';
+};
 export type AgentConnection = {
   id: 'codex' | 'claude' | 'opencode';
   name: string;
   state: 'ready' | 'not-installed' | 'needs-auth' | 'error';
   version?: string;
   detail?: string;
+  account?: AgentAccountInfo;
+  disconnected?: boolean;
+  detectedSystemAccount?: AgentDetectedSystemAccount;
+  canLogin?: boolean;
+  loginInProgress?: boolean;
   installation?: { url: string; label: string; command?: string };
   capabilities: { images: boolean; tools: boolean; resume: boolean; permissions: 'read-only' };
 };

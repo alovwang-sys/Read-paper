@@ -16,7 +16,7 @@ module.exports = {
       if (/(?:^|\/)\.env[^/]*(?:\/|$)/.test(name)) return true;
       if (/(?:^|\/)(?:tests|docs)(?:\/|$)/.test(name)) return true;
       if (/\.(?:test|spec)\.[cm]?[jt]sx?$/.test(name)) return true;
-      return !/^\/(?:LICENSE$|package\.json$|dist(?:\/|$)|desktop(?:\/|$)|skills(?:\/papertrail-board(?:\/SKILL\.md)?)?$|server\/(?:ai|agents|managed-runs|pi-runtime|codex-runtime|claude-runtime|opencode-runtime|projects|project-files|tikhub-tools|sources|images|literature|research|research-mcp|research-literature)\.mjs$|server$|node_modules(?:\/|$))/.test(name);
+      return !/^\/(?:LICENSE$|THIRD-PARTY-NOTICES\.md$|package\.json$|dist(?:\/|$)|desktop(?:\/|$)|skills(?:\/papertrail-board(?:\/SKILL\.md)?)?$|server\/(?:ai|agents|agent-auth|agent-profiles|local-config-import|cli-discovery|subscription-plan-label|codex-auth-link|codex-auth-invalidation|claude-auth|managed-runs|pi-runtime|codex-runtime|claude-runtime|opencode-runtime|projects|project-files|tikhub-tools|sources|images|literature|research|research-mcp|research-literature)\.mjs$|server$|node_modules(?:\/|$))/.test(name);
     },
   },
   makers: [

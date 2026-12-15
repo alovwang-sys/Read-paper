@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown, RefreshCw, Sparkles, X } from 'lucide-react';
 import type { AgentConnection, AIConnectionId } from '../../domain/types';
-import { connectionLabel } from '../../services/agents';
+import { agentAccountSummary, agentScopeLabel, connectionLabel } from '../../services/agents';
 
 export const agentStateLabel: Record<AgentConnection['state'], string> = {
   ready: '就绪',
@@ -74,8 +74,13 @@ export function AgentPicker({ current, agents, loading, error, model, configured
           {nativeIds.map(value => {
             const agent = agents.find(item => item.id === value);
             const label = connectionLabel(value);
+            const accountSummary = agentAccountSummary(agent?.account);
+            const scopeLabel = agentScopeLabel(agent?.account);
+            const detectedSummary = agentAccountSummary(agent?.detectedSystemAccount);
             return <button key={value} className="ai-agent-option" aria-label={label} aria-describedby={`${id}-${value}-state ${id}-${value}-capabilities`} aria-pressed={current === value} onClick={() => select(value)}>
-              <span className="ai-agent-option-main"><strong>{label}</strong><span id={`${id}-${value}-state`} className={`ai-agent-state ${agent?.state === 'ready' ? 'is-ready' : ''}`}>{agent ? agentStateLabel[agent.state] : loading ? '检查中' : '未连接'}</span>{current === value && <Check size={14} />}</span>
+              <span className="ai-agent-option-main"><strong>{label}</strong>{scopeLabel && agent?.state === 'ready' && <span className="ai-agent-scope">{scopeLabel}</span>}<span id={`${id}-${value}-state`} className={`ai-agent-state ${agent?.state === 'ready' ? 'is-ready' : ''}`}>{agent ? agentStateLabel[agent.state] : loading ? '检查中' : '未连接'}</span>{current === value && <Check size={14} />}</span>
+              {accountSummary && agent?.state === 'ready' && <small className="ai-agent-account">{accountSummary}</small>}
+              {agent?.state === 'needs-auth' && agent.disconnected && detectedSummary && <small className="ai-agent-account">本机可接入：{detectedSummary}</small>}
               <small id={`${id}-${value}-capabilities`}>{agent?.version ? `${agent.version} · ` : ''}{agent ? agent.capabilities.tools ? '只读工具' : '仅对话' : '连接后查看能力'}{agent ? agent.capabilities.images ? ' · 图片' : ' · 仅文字' : ''}{agent?.capabilities.resume ? ' · 会话续接' : ''}</small>
               {agent?.detail && agent.state !== 'ready' && <small className="ai-agent-detail">{agent.detail}</small>}
             </button>;

@@ -2,14 +2,20 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { timingSafeEqual } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createAgentHandler } from './agents.mjs';
+import { createAgentAuthCoordinator } from './agent-auth.mjs';
+import { createCodexRuntime } from './codex-runtime.mjs';
+import { createClaudeRuntime } from './claude-runtime.mjs';
 import { createOpenCodeRuntime } from './opencode-runtime.mjs';
 import { createSourceHandler, createSourceService } from './sources.mjs';
 import { IMAGE_LIMITS, decodeImageDataURL } from './images.mjs';
 import { runPiCompletion } from './pi-runtime.mjs';
 import { createLiteratureHandler } from './literature.mjs';
 import { createResearchHandler } from './research.mjs';
+import { createLocalConfigImporter, LOCAL_CONFIG_SOURCES } from './local-config-import.mjs';
 
 const LIMITS = Object.freeze({ maxInputChars: 120_000, ...IMAGE_LIMITS });
 const MAX_BODY_BYTES = LIMITS.maxInputChars * 6 + Math.ceil(LIMITS.maxImageBytes / 3) * 4 * LIMITS.maxImages + 4096;
@@ -270,15 +276,43 @@ function upstreamError(status) {
   return new AIError(502, 'upstream_error', '模型服务暂时不可用，请稍后手动重试。');
 }
 
-export function createAIHandler({ env = process.env, fetchImpl = fetch, timeoutMs = 120_000, localToken, agentRuntimes, sourceOptions, envFile } = {}) {
+export function createAIHandler({ env = process.env, fetchImpl = fetch, timeoutMs = 120_000, localToken, agentRuntimes, sourceOptions, envFile, onPersistConfig, localConfigImporter } = {}) {
   let config = settings(env);
-  const agents = createAgentHandler({ env, runtimes: agentRuntimes, ports: [...config.ports] });
+  const stateDir = env.AI_AGENT_STATE_DIR || join(tmpdir(), `read-paper-agents-${process.getuid?.() ?? 'local'}`);
+  const agentAuth = createAgentAuthCoordinator({ stateDir, env });
+  const configImporter = localConfigImporter || createLocalConfigImporter({ env });
+  async function persistConfig(nextConfig) {
+    if (onPersistConfig) {
+      await onPersistConfig({
+        baseURL: nextConfig.baseUrl,
+        model: nextConfig.model,
+        images: nextConfig.images,
+        key: nextConfig.key,
+        removeKey: !nextConfig.key,
+      });
+      return;
+    }
+    if (envFile) {
+      persistEnvFile(envFile, {
+        AI_API_KEY: nextConfig.key,
+        AI_BASE_URL: nextConfig.baseUrl,
+        AI_MODEL: nextConfig.model,
+        AI_IMAGES: String(nextConfig.images),
+      });
+    }
+  }
+  const sharedRuntimes = {
+    codex: agentRuntimes?.codex || createCodexRuntime({ env, agentAuth }),
+    claude: agentRuntimes?.claude || createClaudeRuntime({ env, agentAuth }),
+    opencode: agentRuntimes?.opencode || createOpenCodeRuntime({ env }),
+  };
+  const agents = createAgentHandler({ env, stateDir, agentAuth, runtimes: sharedRuntimes, ports: [...config.ports] });
   const sources = createSourceHandler(sourceOptions);
   const sourceService = createSourceService(sourceOptions);
   const literature = createLiteratureHandler({ env, fetchImpl });
   const research = createResearchHandler({
     env,
-    runtimes: { ...agentRuntimes, opencode: agentRuntimes?.opencode || createOpenCodeRuntime({ env }) },
+    runtimes: sharedRuntimes,
     ports: [...config.ports],
     searchLiterature: literature.search,
     resolveSource: (identifierOrUrl, signal) => sourceService.resolve(identifierOrUrl, { signal }),
@@ -338,17 +372,78 @@ export function createAIHandler({ env = process.env, fetchImpl = fetch, timeoutM
         let nextConfig;
         try { nextConfig = settings(nextEnv); }
         catch (err) { throw invalid(err instanceof Error ? err.message : '配置无效。'); }
-        config = nextConfig;
-        if (envFile) {
-          persistEnvFile(envFile, {
-            AI_API_KEY: config.key,
-            AI_BASE_URL: config.baseUrl,
-            AI_MODEL: config.model,
-            AI_IMAGES: String(config.images),
-          });
+        try {
+          await persistConfig(nextConfig);
+        } catch (err) {
+          throw new AIError(500, 'persist_failed', err instanceof Error ? err.message : '保存模型配置失败。');
         }
+        config = nextConfig;
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
         res.end(JSON.stringify(publicSettings(config)));
+        return;
+      }
+      if (req.url === '/api/ai/config/import/scan' && req.method === 'POST') {
+        const body = await readBody(req);
+        if (
+          !isRecord(body) ||
+          !hasOnly(body, ['sources']) ||
+          (body.sources !== undefined && (
+            !Array.isArray(body.sources) ||
+            body.sources.length === 0 ||
+            body.sources.length > LOCAL_CONFIG_SOURCES.length ||
+            body.sources.some((s) => typeof s !== 'string' || !LOCAL_CONFIG_SOURCES.includes(s))
+          ))
+        ) {
+          throw invalid('扫描来源参数格式不正确。');
+        }
+        const scanned = await configImporter.scanSources(body.sources ?? LOCAL_CONFIG_SOURCES);
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.end(JSON.stringify({ sources: scanned }));
+        return;
+      }
+      if (req.url === '/api/ai/config/import/apply' && req.method === 'POST') {
+        const body = await readBody(req);
+        if (
+          !isRecord(body) ||
+          !hasOnly(body, ['importId', 'model', 'images']) ||
+          typeof body.importId !== 'string' ||
+          !body.importId.trim() ||
+          (body.model !== undefined && (typeof body.model !== 'string' || body.model.length > 100)) ||
+          (body.images !== undefined && typeof body.images !== 'boolean')
+        ) {
+          throw invalid('导入请求参数格式不正确。');
+        }
+        let imported;
+        try {
+          imported = await configImporter.consumeDraftForModelDirect(body.importId.trim(), {
+            model: body.model,
+            images: body.images,
+          });
+        } catch (err) {
+          throw invalid(err instanceof Error ? err.message : '导入本机配置失败。');
+        }
+        const nextEnv = {
+          ...env,
+          AI_API_KEY: imported.apiKey,
+          AI_BASE_URL: imported.baseUrl,
+          AI_MODEL: imported.model,
+          AI_IMAGES: String(imported.images),
+        };
+        let nextConfig;
+        try { nextConfig = settings(nextEnv); }
+        catch (err) { throw invalid(err instanceof Error ? err.message : '导入的配置无效。'); }
+        try {
+          await persistConfig(nextConfig);
+        } catch (err) {
+          throw new AIError(500, 'persist_failed', err instanceof Error ? err.message : '保存导入的模型配置失败。');
+        }
+        config = nextConfig;
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.end(JSON.stringify({
+          ok: true,
+          config: publicSettings(config),
+          importedFrom: { source: imported.source, name: imported.name },
+        }));
         return;
       }
       if (req.url !== '/api/ai/chat') throw new AIError(404, 'not_found', '接口不存在。');

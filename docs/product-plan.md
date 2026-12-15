@@ -1,5 +1,9 @@
 # 论文阅读与研究工作台产品规划
 
+2026-12-14 本机 Agent 订阅接入第一阶段（源码增量，未公开发布）：参考并按 Apache-2.0 移植 `makecindy/cindy@f6ca9a46` 的本机订阅接入核心，保持零原生 C++ 依赖。支持自动识别已登录的 Codex（原子软链 + JWT 邮箱/套餐识别 + `auth-invalidated-system.json` 无损断开边界，复用本机订阅时保留原生会话与 Skills 发现）与 Claude Code（`auth status --json`/`--text` 与 ANSI 清理，分类展示 `claude.ai` 订阅与 API Key 认证）；补齐 macOS / Windows GUI 下的 CLI 路径发现；在「设置 · AI」、工作台助手弹出层和 AI 面板提供应用内一键登录（含 Codex 设备码与取消）及无损断开（不删除终端凭据）。详见[本轮验收](verification/agent-subscriptions/README.md)与 [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md)。
+
+2026-12-14 本机 Agent 订阅接入第二阶段（源码增量，未公开发布）：补齐多目录账号扫描/切换与本机 AI 工具配置导入，同样保持零原生 C++ 依赖。支持扫描并切换 `~/.codex` / `~/.codex-*` 与 `~/.claude` / `~/.claude-*`（含手动指定目录），服务端签发 10 分钟一次性 `receipt` 并在切换前重新核验目录真实路径与账号身份（TOCTOU 防护），切换后路由 `CODEX_HOME` / `CLAUDE_CONFIG_DIR` 且目录失效时 fail-closed；支持从 OpenCode、CC-Switch（Node 24 内置 `node:sqlite` 只读 + `config.json` 回退）、Alma（`node:sqlite` 只读）、Codex CLI（自包含 TOML 子集解析）与 Claude Code 扫描本地供应商配置，API Key 仅保存在服务端 TTL 草稿中不暴露给前端，确认导入后校验 TOCTOU 并在桌面端通过 Electron `safeStorage` 加密持久化（浏览器开发模式写入 `.env.local`）。详见[验收记录](verification/agent-subscriptions/README.md)。
+
 2026-12-14 快速拖选修复。0.1.20 因 Windows 原文选区验收失败未公开发布。0.1.21 在绘制下一帧时更新文字选区，松开鼠标时同步最终位置，区域框选仍实时更新。新版浏览器验收回到 Ubuntu，日常全量 CI 保持不变。详见[版本说明](releases/v0.1.21.md)。
 
 2026-12-13 对话操作。研究对话仍在各自的项目内。主区只用一行标题，右侧保留「在右侧打开」和「…」。点标题切换或恢复会话，点「…」管理当前会话。指向已完成的回答可以「从这里另开对话」，选中一句文字可以「单独追问」。前者保留到这一轮的历史与当时选择的资料，后者默认只带选段。两种操作都停在输入框，用户确认后才发送。具体规则见[对话操作与验收](verification/research-knowledge/README.md#对话操作)。

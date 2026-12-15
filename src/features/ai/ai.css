@@ -726,6 +726,29 @@
   background: #e4f0e6;
   color: #3d7853;
 }
+.reading-ai .ai-agent-scope {
+  padding: 1px 5px;
+  background: #edf3f0;
+  color: #4f6a5f;
+  font-size: 9px;
+  border-radius: 4px;
+}
+.reading-ai .ai-agent-option .ai-agent-account {
+  color: #2f5744;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.reading-ai .ai-connection-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.reading-ai .ai-connection-login-note {
+  margin: 4px 0 6px;
+  font-size: 11px;
+  color: #3b6751;
+}
 .reading-ai .ai-agent-option > small {
   display: block;
   margin-top: 3px;
